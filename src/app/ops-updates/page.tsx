@@ -4,7 +4,17 @@ import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'r
 import Link from 'next/link';
 import AppLayout from '@/components/AppLayout';
 import { useAuth } from '@/components/AuthProvider';
-import { scopeOpsDashboard, type OpsBoardFilter, type OpsBoardRow, type OpsPageModel, type OpsTone, type OpsWooRow } from '@/lib/ops-updates';
+import {
+  OPS_ONLINE_STATUS_DEFAULT,
+  OPS_ONLINE_STATUS_OPTIONS,
+  scopeOpsDashboard,
+  type OpsBoardFilter,
+  type OpsBoardRow,
+  type OpsOnlineStatusFilter,
+  type OpsPageModel,
+  type OpsTone,
+  type OpsWooRow,
+} from '@/lib/ops-updates';
 
 type RescheduleEntry = { id: number; line: string; createdAt: string };
 
@@ -56,6 +66,7 @@ export default function OpsUpdatesPage() {
   const [log, setLog] = useState<RescheduleEntry[]>([]);
   const [month, setMonth] = useState('');
   const [filter, setFilter] = useState<OpsBoardFilter>('all');
+  const [onlineStatus, setOnlineStatus] = useState<OpsOnlineStatusFilter>(OPS_ONLINE_STATUS_DEFAULT);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [syncing, setSyncing] = useState(false);
@@ -93,8 +104,8 @@ export default function OpsUpdatesPage() {
 
   const scoped = useMemo(() => {
     if (!page) return null;
-    return scopeOpsDashboard(page, filter);
-  }, [page, filter]);
+    return scopeOpsDashboard(page, filter, onlineStatus);
+  }, [page, filter, onlineStatus]);
   const board = scoped?.board || [];
 
   async function syncNow() {
@@ -181,6 +192,25 @@ export default function OpsUpdatesPage() {
           </button>
         ))}
       </div>
+
+      {scoped?.showWooSections && (
+        <label className="mb-6 flex flex-wrap items-center gap-2 text-sm text-gray-700">
+          網上訂單狀態
+          <select
+            aria-label="網上訂單狀態"
+            className="rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900"
+            value={onlineStatus}
+            onChange={(event) => setOnlineStatus(event.target.value as OpsOnlineStatusFilter)}
+          >
+            <option value="all">全部</option>
+            {OPS_ONLINE_STATUS_OPTIONS.map((option) => (
+              <option key={option.id} value={option.id}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
 
       <section className="mb-6 rounded-xl border border-red-200 bg-white shadow-sm">
         <div className="border-b border-red-100 px-4 py-3 sm:px-5">
@@ -292,14 +322,14 @@ export default function OpsUpdatesPage() {
               </tr>
             </thead>
             <tbody>
-              {(page?.wooOrders || []).length === 0 ? (
+              {(scoped?.wooOrders || []).length === 0 ? (
                 <tr>
                   <td colSpan={4} className="px-4 py-6 text-gray-500 sm:px-5">
-                    這個範圍沒有未寄出的網上訂單。
+                    這個狀態沒有網上訂單。
                   </td>
                 </tr>
               ) : (
-                page?.wooOrders.map((row) => (
+                scoped?.wooOrders.map((row) => (
                   <tr key={row.orderId} className="border-b border-gray-100 align-top">
                     <td className="px-4 py-3 sm:px-5">
                       <SourceLink href={row.sourceUrl || row.localUrl} label={`#${row.orderNumber}`} />

@@ -264,9 +264,12 @@ describe('ops page model', () => {
 
   it('pins today-unshipped orders and keeps shipped orders off that pin', () => {
     const page = model();
-    expect(page.wooOrders.map((row) => row.orderNumber)).toEqual(['1045', '1046', '1048']);
+    expect(page.wooOrders.map((row) => row.orderNumber)).toEqual(['1045', '1047', '1046', '1048']);
     expect(page.wooOrders[0].pinned).toBe(true);
+    expect(page.wooOrders[1].pinned).toBe(false);
     expect(page.wooOrders.slice(1).every((row) => !row.pinned)).toBe(true);
+    const processing = scopeOpsDashboard(page, 'all');
+    expect(processing.wooOrders.map((row) => row.orderNumber)).toEqual(['1045', '1046', '1048']);
     expect(page.anomalies.map((row) => row.orderNumber)).toEqual(['1045']);
     expect(page.board.some((row) => row.tag === '異常')).toBe(false);
     expect(page.board.find((row) => row.orderNumber === '1045')?.tag).toBe('今日要寄');
@@ -340,6 +343,68 @@ describe('ops page model', () => {
     expect(all.showWooSections).toBe(true);
     expect(all.anomalies.map((row) => row.orderNumber)).toEqual(['1045']);
     expect(all.summaryParts.map((part) => part.label)).toEqual(['今日要寄', '明日要寄', '異常', '回禮更新']);
+  });
+
+  it('defaults online lists to processing and can switch to another stored status', () => {
+    const page = model(10, [
+      {
+        id: 7,
+        orderId: 20,
+        tag: '改地址',
+        orderNumber: 'W-20',
+        customerName: 'Lee',
+        eventDate: '2026-12-04',
+        headline: '地址改為：九龍尖沙咀廣東道1號',
+        sourceUrl: 'https://app.clickup.com/t/abc',
+      },
+    ]);
+    const held = {
+      ...page,
+      wooOrders: [
+        ...page.wooOrders,
+        {
+          ...page.wooOrders[0],
+          orderId: 8,
+          orderNumber: '1090',
+          name: 'On hold',
+          status: 'on-hold',
+          pinned: true,
+        },
+      ],
+      anomalies: [
+        ...page.anomalies,
+        { ...page.anomalies[0], orderId: 8, orderNumber: '1090', status: 'on-hold' },
+      ],
+      board: [
+        ...page.board,
+        {
+          ...page.board.find((row) => row.source === 'woo')!,
+          key: 'woo-today-8',
+          orderId: 8,
+          orderNumber: '1090',
+          name: 'On hold',
+          status: 'on-hold',
+        },
+      ],
+    };
+    const processing = scopeOpsDashboard(held, 'all', 'processing');
+    expect(processing.wooOrders.map((row) => row.orderNumber)).not.toContain('1090');
+    expect(processing.wooOrders.map((row) => row.orderNumber)).not.toContain('1047');
+    expect(processing.anomalies.map((row) => row.orderNumber)).toEqual(['1045']);
+    expect(processing.board.filter((row) => row.source === 'woo').every((row) => row.status === 'processing')).toBe(true);
+    expect(processing.board.some((row) => row.orderNumber === 'W-20')).toBe(true);
+
+    const heldOnly = scopeOpsDashboard(held, 'woo', 'on-hold');
+    expect(heldOnly.wooOrders.map((row) => row.orderNumber)).toEqual(['1090']);
+    expect(heldOnly.anomalies.map((row) => row.orderNumber)).toEqual(['1090']);
+    expect(heldOnly.board.every((row) => row.source === 'woo' && row.status === 'on-hold')).toBe(true);
+    expect(heldOnly.summaryParts.find((part) => part.label === '回禮更新')).toBeUndefined();
+
+    const shipped = scopeOpsDashboard(held, 'all', 'shipped');
+    expect(shipped.wooOrders.map((row) => row.orderNumber)).toEqual(['1047']);
+    expect(shipped.anomalies).toEqual([]);
+    expect(shipped.board.filter((row) => row.source === 'woo')).toEqual([]);
+    expect(shipped.board.some((row) => row.source === 'gift')).toBe(true);
   });
 });
 

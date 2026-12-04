@@ -984,6 +984,10 @@ async function runBootDataFixes(): Promise<void> {
 
   const { migrateNestieeGiftBoxQtysOnce } = await import('./nestiee-gift-box-server');
   await migrateNestieeGiftBoxQtysOnce();
+
+  // One-shot backfill of the 20 Nov–4 Dec 2026 wedding-gift feed. Inserts only; app_migrations records it.
+  const { backfillCindyGiftUpdatesOnce } = await import('./ops-gift-cindy-backfill');
+  await backfillCindyGiftUpdatesOnce();
 }
 
 /**

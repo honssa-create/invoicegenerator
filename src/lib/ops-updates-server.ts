@@ -1,4 +1,5 @@
 import db from './db';
+import { backfillCindyGiftUpdatesOnce } from './ops-gift-cindy-backfill';
 import { clickupConfigured } from './integration-settings-server';
 import { getWooStoreConfigs } from './woocommerce';
 import { addCalendarDays } from './wedding-gift-confirmation';
@@ -114,6 +115,8 @@ function toSourceOrder(row: OrderRow, storeUrl: string): OpsSourceOrder {
 }
 
 export async function loadOpsPage(userId: number, monthRaw: string | null): Promise<OpsPageModel> {
+  // Same one-shot as boot. A skipped schema boot still fills the feed on the next read.
+  await backfillCindyGiftUpdatesOnce();
   const clock = hkClock();
   const month = parseOpsMonth(monthRaw, clock.ymd);
   const window = deliveryWindowForShipMonth(month.year, month.month);

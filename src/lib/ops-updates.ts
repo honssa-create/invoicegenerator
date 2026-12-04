@@ -417,7 +417,7 @@ export function groupGiftUpdatesByDay(rows: OpsBoardRow[]): GiftUpdateDay[] {
     list.push(row);
     byDate.set(row.date, list);
   }
-  return [...byDate.entries()]
+  return Array.from(byDate.entries())
     .sort((a, b) => (a[0] < b[0] ? 1 : -1))
     .map(([date, dayRows]) => ({
       date,

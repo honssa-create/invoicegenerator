@@ -408,6 +408,175 @@ export interface GiftUpdateDay {
   rows: OpsBoardRow[];
 }
 
+export type OpsFeedChip = 'all' | 'woo' | 'gift' | 'rule';
+
+export interface OpsFeedReschedule {
+  id: number;
+  orderNumber: string;
+  customerName: string;
+  fromDate: string;
+  toDate: string;
+  createdAt: string;
+}
+
+export interface OpsFeedRow {
+  key: string;
+  date: string;
+  time: string;
+  category: 'WOO改期' | 'WEDDING' | '規則';
+  tag: string;
+  /** 改數量 / 改地址 stay red. New orders and the sample rule do not. */
+  changed: boolean;
+  orderLabel: string;
+  before: string;
+  after: string;
+  plain: string;
+  sourceUrl: string;
+  sample: boolean;
+}
+
+export interface OpsFeedDay {
+  date: string;
+  heading: string;
+  rows: OpsFeedRow[];
+}
+
+export function feedDayHeading(date: string, today: string): string {
+  const pretty = formatGiftDayHeading(date);
+  if (date === today) return `今日 · ${pretty}`;
+  if (date === addCalendarDays(today, -1)) return `昨日 · ${pretty}`;
+  return pretty;
+}
+
+export function parseGiftChange(tag: string, headline: string): { before: string; after: string; plain: string } {
+  if (tag === '改數量') {
+    const befores: string[] = [];
+    const afters: string[] = [];
+    for (const clause of headline.split('、').map((part) => part.trim()).filter(Boolean)) {
+      const arrow = clause.indexOf('→');
+      if (arrow < 0) {
+        afters.push(clause);
+        continue;
+      }
+      befores.push(clause.slice(0, arrow).trim());
+      afters.push(clause.slice(arrow + 1).trim());
+    }
+    return { before: befores.join('、'), after: afters.join('、'), plain: '' };
+  }
+  if (tag === '改地址') {
+    const cleared = /^地址已清除（原：(.+)）$/.exec(headline.trim());
+    if (cleared) return { before: cleared[1].trim(), after: '已清除', plain: '' };
+    const next = headline.replace(/^地址改為：/, '').trim();
+    return { before: '', after: next || headline, plain: '' };
+  }
+  return { before: '', after: '', plain: headline.trim() || '新回禮訂單' };
+}
+
+function orderPersonLabel(orderNumber: string, customerName: string): string {
+  const number = String(orderNumber || '').replace(/^#/, '').trim();
+  const name = String(customerName || '').trim();
+  if (number && name) return `#${number} ${name}`;
+  if (number) return `#${number}`;
+  return name || '—';
+}
+
+function sortFeedRows(rows: OpsFeedRow[]): OpsFeedRow[] {
+  return [...rows].sort((a, b) => {
+    if (a.time !== b.time) {
+      if (!a.time) return 1;
+      if (!b.time) return -1;
+      return a.time < b.time ? 1 : -1;
+    }
+    return a.key < b.key ? 1 : -1;
+  });
+}
+
+const RULE_SAMPLE_KEY = 'sample-rule';
+
+/**
+ * Internal update feed. Gift events and stored Woo reschedules are real rows.
+ * The 規則 chip shows one labeled sample because announcements are not stored.
+ */
+export function buildOpsFeed(input: {
+  giftRows: OpsBoardRow[];
+  reschedules: OpsFeedReschedule[];
+  today: string;
+  chip: OpsFeedChip;
+}): OpsFeedDay[] {
+  const rows: OpsFeedRow[] = [];
+  if (input.chip === 'all' || input.chip === 'gift') {
+    for (const row of input.giftRows) {
+      if (row.source !== 'gift' || !row.date) continue;
+      const change = parseGiftChange(row.tag, row.headline);
+      rows.push({
+        key: row.key,
+        date: row.date,
+        time: row.eventTime || '',
+        category: 'WEDDING',
+        tag: row.tag,
+        changed: isGiftChangeTag(row.tag),
+        orderLabel: orderPersonLabel(row.orderNumber, row.name),
+        before: change.before,
+        after: change.after,
+        plain: change.plain,
+        sourceUrl: row.sourceUrl,
+        sample: false,
+      });
+    }
+  }
+  if (input.chip === 'all' || input.chip === 'woo') {
+    for (const row of input.reschedules) {
+      const created = String(row.createdAt || '');
+      const date = normalizeIsoDate(created) || normalizeIsoDate(row.toDate);
+      if (!date) continue;
+      rows.push({
+        key: `reschedule-${row.id}`,
+        date,
+        time: eventClockTime(created),
+        category: 'WOO改期',
+        tag: '改期',
+        changed: true,
+        orderLabel: orderPersonLabel(row.orderNumber, row.customerName),
+        before: row.fromDate ? formatSlashDate(row.fromDate) : '',
+        after: row.toDate ? formatSlashDate(row.toDate) : '',
+        plain: '',
+        sourceUrl: '',
+        sample: false,
+      });
+    }
+  }
+  if (input.chip === 'rule') {
+    rows.push({
+      key: RULE_SAMPLE_KEY,
+      date: input.today,
+      time: '',
+      category: '規則',
+      tag: '規則',
+      changed: false,
+      orderLabel: '—',
+      before: '',
+      after: '',
+      plain: '示例：規則公告尚未儲存，這行只供看版面',
+      sourceUrl: '',
+      sample: true,
+    });
+  }
+
+  const byDate = new Map<string, OpsFeedRow[]>();
+  for (const row of rows) {
+    const list = byDate.get(row.date) || [];
+    list.push(row);
+    byDate.set(row.date, list);
+  }
+  return Array.from(byDate.entries())
+    .sort((a, b) => (a[0] < b[0] ? 1 : -1))
+    .map(([date, dayRows]) => ({
+      date,
+      heading: feedDayHeading(date, input.today),
+      rows: sortFeedRows(dayRows),
+    }));
+}
+
 /** Gift updates grouped by the Hong Kong calendar day of the event, newest day first. */
 export function groupGiftUpdatesByDay(rows: OpsBoardRow[]): GiftUpdateDay[] {
   const gift = rows.filter((row) => row.source === 'gift' && row.date);

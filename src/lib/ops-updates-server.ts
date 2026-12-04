@@ -204,17 +204,41 @@ export async function loadOpsPage(userId: number, monthRaw: string | null): Prom
   });
 }
 
-export async function listRescheduleLog(userId: number): Promise<{ id: number; line: string; createdAt: string }[]> {
+export async function listRescheduleLog(userId: number): Promise<
+  {
+    id: number;
+    orderNumber: string;
+    customerName: string;
+    fromDate: string;
+    toDate: string;
+    createdAt: string;
+  }[]
+> {
   const rows = (await db
     .prepare(
-      `SELECT id, line, created_at
-       FROM ops_reschedule_log
-       WHERE user_id = ?
-       ORDER BY id DESC
+      `SELECT l.id, l.order_number, l.from_date, l.to_date, l.created_at, o.name AS customer_name
+       FROM ops_reschedule_log l
+       LEFT JOIN orders o ON o.id = l.order_id AND o.user_id = l.user_id
+       WHERE l.user_id = ?
+       ORDER BY l.id DESC
        LIMIT 100`,
     )
-    .all(userId)) as { id: number; line: string; created_at: string | null }[];
-  return rows.map((row) => ({ id: row.id, line: row.line, createdAt: row.created_at || '' }));
+    .all(userId)) as {
+    id: number;
+    order_number: string | null;
+    from_date: string | null;
+    to_date: string | null;
+    created_at: string | null;
+    customer_name: string | null;
+  }[];
+  return rows.map((row) => ({
+    id: row.id,
+    orderNumber: row.order_number || '',
+    customerName: row.customer_name || '',
+    fromDate: row.from_date || '',
+    toDate: row.to_date || '',
+    createdAt: row.created_at || '',
+  }));
 }
 
 export async function rescheduleWooTargetShip(

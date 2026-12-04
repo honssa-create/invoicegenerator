@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { sectionForApiPath, sectionForPagePath } from './permissions';
 import {
   OPS_TARGET_SHIP_OFFSET_DAYS,
+  buildOpsFeed,
   buildOpsPageModel,
   buildWeddingGiftUpdateEvents,
   eventClockTime,
@@ -501,6 +502,98 @@ describe('gift daily updates', () => {
     expect(gift.onlineBoard).toEqual([]);
     expect(gift.showGiftDaily).toBe(true);
     expect(gift.giftDays.flatMap((day) => day.rows).some((item) => item.source === 'woo')).toBe(false);
+  });
+});
+
+describe('ops update feed', () => {
+  const gift: OpsBoardRow[] = [
+    {
+      key: 'addr',
+      source: 'gift',
+      orderId: 1,
+      orderNumber: 'W-20',
+      name: 'Lee',
+      date: '2026-12-04',
+      tag: '改地址',
+      headline: '地址改為：九龍尖沙咀廣東道1號',
+      sourceUrl: 'https://app.clickup.com/t/a',
+      localUrl: '',
+      tone: 'change',
+      eventTime: '11:19',
+    },
+    {
+      key: 'qty',
+      source: 'gift',
+      orderId: 2,
+      orderNumber: 'W-88',
+      name: 'Chan Tai Man',
+      date: '2026-12-03',
+      tag: '改數量',
+      headline: '桂花 20→30樽',
+      sourceUrl: 'https://app.clickup.com/t/b',
+      localUrl: '',
+      tone: 'change',
+      eventTime: '09:15',
+    },
+    {
+      key: 'new',
+      source: 'gift',
+      orderId: 2,
+      orderNumber: 'W-88',
+      name: 'Chan Tai Man',
+      date: '2026-12-04',
+      tag: '新訂單',
+      headline: '新回禮訂單',
+      sourceUrl: 'https://app.clickup.com/t/b',
+      localUrl: '',
+      tone: 'plain',
+    },
+  ];
+
+  it('groups newest day first and labels today without inventing a time', () => {
+    const days = buildOpsFeed({
+      giftRows: gift,
+      reschedules: [
+        {
+          id: 9,
+          orderNumber: '1046',
+          customerName: 'Ben Wong',
+          fromDate: '2026-12-05',
+          toDate: '2026-12-18',
+          createdAt: '2026-12-04 11:38:00',
+        },
+      ],
+      today: '2026-12-04',
+      chip: 'all',
+    });
+    expect(days.map((day) => day.heading)).toEqual(['今日 · 2026年12月4日', '昨日 · 2026年12月3日']);
+    const todayRows = days[0].rows;
+    expect(todayRows.find((row) => row.key === 'new')?.time).toBe('');
+    expect(todayRows.find((row) => row.key === 'addr')?.changed).toBe(true);
+    expect(todayRows.find((row) => row.key === 'addr')?.before).toBe('');
+    expect(todayRows.find((row) => row.key === 'addr')?.after).toBe('九龍尖沙咀廣東道1號');
+    expect(todayRows.find((row) => row.key === 'new')?.changed).toBe(false);
+    expect(todayRows.find((row) => row.key === 'new')?.plain).toBe('新回禮訂單');
+    const woo = todayRows.find((row) => row.category === 'WOO改期');
+    expect(woo?.orderLabel).toBe('#1046 Ben Wong');
+    expect(woo?.before).toBe('12/5');
+    expect(woo?.after).toBe('12/18');
+    expect(woo?.sourceUrl).toBe('');
+    expect(woo?.time).toBe('11:38');
+    expect(days[1].rows[0].before).toBe('桂花 20');
+    expect(days[1].rows[0].after).toBe('30樽');
+    expect(days.some((day) => day.rows.some((row) => row.sample))).toBe(false);
+  });
+
+  it('shows the labeled rule sample only on the 規則 chip', () => {
+    const rules = buildOpsFeed({ giftRows: gift, reschedules: [], today: '2026-12-04', chip: 'rule' });
+    expect(rules[0].rows).toHaveLength(1);
+    expect(rules[0].rows[0].sample).toBe(true);
+    expect(rules[0].rows[0].category).toBe('規則');
+    expect(rules[0].rows[0].plain).toContain('示例');
+    expect(rules[0].rows[0].time).toBe('');
+    const wooOnly = buildOpsFeed({ giftRows: gift, reschedules: [], today: '2026-12-04', chip: 'woo' });
+    expect(wooOnly).toEqual([]);
   });
 });
 

@@ -59,6 +59,7 @@ export const NAV = {
   quotations: bi('Quotations', '報價單'),
   invoices: bi('Invoices', '發票'),
   orders: bi('Orders', '訂單'),
+  opsUpdates: '營運更新及異常',
   orderHub: bi('Order Hub', '訂單中心'),
   inbound: bi('Inbound', '到件'),
   kitchen: bi('Stock Planning', '備貨預算'),

@@ -61,9 +61,18 @@ const NAV_HREF_SECTION: Record<string, PermissionSection> = Object.fromEntries(
   PERMISSION_SECTIONS.map((s) => [s.navHref, s.key])
 ) as Record<string, PermissionSection>;
 
+/**
+ * Extra pages that share an existing section. `/ops-updates` uses Orders so current
+ * session cookies (which already list `orders`) can open it without a re-login.
+ */
+const PAGE_SECTION_ALIASES: [string, PermissionSection][] = [['/ops-updates', 'orders']];
+
 /** Longest-prefix match for nested paths e.g. /invoices/123 → invoices */
 export function sectionForPagePath(pathname: string): PermissionSection | null {
   if (pathname === '/admin') return 'admin';
+  for (const [href, section] of PAGE_SECTION_ALIASES) {
+    if (pathname === href || pathname.startsWith(`${href}/`)) return section;
+  }
   const sorted = [...PERMISSION_SECTIONS].sort((a, b) => b.navHref.length - a.navHref.length);
   for (const s of sorted) {
     if (pathname === s.navHref || pathname.startsWith(`${s.navHref}/`)) return s.key;

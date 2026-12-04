@@ -1,0 +1,319 @@
+import { describe, expect, it } from 'vitest';
+import { sectionForApiPath, sectionForPagePath } from './permissions';
+import {
+  OPS_TARGET_SHIP_OFFSET_DAYS,
+  buildOpsPageModel,
+  buildWeddingGiftUpdateEvents,
+  extractWooWaybill,
+  filterBoardRows,
+  formatCalendarDayLabel,
+  formatRescheduleLine,
+  hkClock,
+  isOverdueUnshipped,
+  isWaybillStatusAnomaly,
+  nestieeWaybill,
+  resolveTargetShipDate,
+  type OpsSourceOrder,
+  type OpsStoredEvent,
+} from './ops-updates';
+
+const WAYBILL = 'SF1234567890123';
+
+function woo(partial: Partial<OpsSourceOrder> & Pick<OpsSourceOrder, 'id' | 'targetShipDate'>): OpsSourceOrder {
+  return {
+    orderNumber: String(partial.id + 1000),
+    externalId: String(partial.id),
+    name: `Customer ${partial.id}`,
+    status: 'processing',
+    notes: '',
+    deliveryDate: '',
+    targetOverridden: false,
+    waybill: '',
+    createdDate: '2026-12-01',
+    sourceUrl: `https://nestiee.com.hk/wp-admin/admin.php?page=wc-orders&action=edit&id=${partial.id}`,
+    waybillSynced: false,
+    ...partial,
+  };
+}
+
+describe('target ship date', () => {
+  it('defaults to delivery date minus 1 day, not arrival minus 2', () => {
+    expect(OPS_TARGET_SHIP_OFFSET_DAYS).toBe(1);
+    const resolved = resolveTargetShipDate(
+      { client_delivery_date: '2026-12-15' },
+      null,
+    );
+    expect(resolved.deliveryDate).toBe('2026-12-15');
+    expect(resolved.targetShipDate).toBe('2026-12-14');
+    expect(resolved.targetShipDate).not.toBe('2026-12-13');
+  });
+
+  it('honours a different offset when the caller passes one', () => {
+    const resolved = resolveTargetShipDate({ due_date: '2026-12-15' }, null, 3);
+    expect(resolved.targetShipDate).toBe('2026-12-12');
+  });
+
+  it('prefers a staff target-ship override over the delivery date', () => {
+    const resolved = resolveTargetShipDate(
+      { due_date: '2026-12-15', ops_target_ship_date: '2026-12-18' },
+      '2026-12-15',
+    );
+    expect(resolved.overridden).toBe(true);
+    expect(resolved.deliveryDate).toBe('2026-12-15');
+    expect(resolved.targetShipDate).toBe('2026-12-18');
+  });
+});
+
+describe('waybill anomaly', () => {
+  it('flags a waybill when the synced status is not shipped or completed', () => {
+    expect(isWaybillStatusAnomaly({ waybill: WAYBILL, status: 'processing' })).toBe(true);
+    expect(isWaybillStatusAnomaly({ waybill: WAYBILL, status: 'on-hold' })).toBe(true);
+    expect(isWaybillStatusAnomaly({ waybill: WAYBILL, status: 'pending payment' })).toBe(true);
+  });
+
+  it('does not flag shipped or completed orders, or orders with no waybill', () => {
+    expect(isWaybillStatusAnomaly({ waybill: WAYBILL, status: 'shipped' })).toBe(false);
+    expect(isWaybillStatusAnomaly({ waybill: WAYBILL, status: 'completed' })).toBe(false);
+    expect(isWaybillStatusAnomaly({ waybill: '', status: 'processing' })).toBe(false);
+  });
+
+  it('reads Woo shipment-tracking meta, including a JSON string', () => {
+    expect(
+      extractWooWaybill({
+        meta_data: [
+          {
+            key: '_wc_shipment_tracking_items',
+            value: [{ tracking_number: '' }, { tracking_number: WAYBILL }],
+          },
+        ],
+      }),
+    ).toBe(WAYBILL);
+    expect(
+      extractWooWaybill({
+        meta_data: [
+          {
+            key: '_wc_shipment_tracking_items',
+            value: JSON.stringify([{ tracking_number: 'SF9876543210987' }]),
+          },
+        ],
+      }),
+    ).toBe('SF9876543210987');
+  });
+
+  it('reads a plain waybill meta key and ignores junk', () => {
+    expect(
+      extractWooWaybill({
+        meta_data: [{ key: 'sf_waybill', value: WAYBILL }],
+      }),
+    ).toBe(WAYBILL);
+    expect(
+      extractWooWaybill({
+        meta_data: [{ key: 'tracking_number', value: 'nope' }],
+      }),
+    ).toBe('');
+    expect(extractWooWaybill({ meta_data: [] })).toBe('');
+    expect(extractWooWaybill(null)).toBe('');
+  });
+
+  it('falls back to a local SF tracking number when Woo meta has not been stored', () => {
+    expect(nestieeWaybill({ tracking_no: WAYBILL })).toBe(WAYBILL);
+    expect(nestieeWaybill({ woo_waybill: WAYBILL, tracking_no: 'SF1111111111111' })).toBe(WAYBILL);
+    expect(nestieeWaybill({ tracking_no: 'call customer' })).toBe('');
+  });
+});
+
+describe('reschedule line and cutoff', () => {
+  it('formats the reschedule log line', () => {
+    expect(formatRescheduleLine('1045', '2026-12-10', '2026-12-18')).toBe(
+      '[WOO改期] 訂單 #1045 由 12/10 改為 12/18 寄出',
+    );
+    expect(formatRescheduleLine('#1045', '2026-12-08', '2026-12-09')).toBe(
+      '[WOO改期] 訂單 #1045 由 12/8 改為 12/9 寄出',
+    );
+  });
+
+  it('turns today red only at 16:00 Hong Kong, and earlier dates immediately', () => {
+    expect(
+      isOverdueUnshipped({ targetShipDate: '2026-12-04', status: 'processing', today: '2026-12-04', hour: 15 }),
+    ).toBe(false);
+    expect(
+      isOverdueUnshipped({ targetShipDate: '2026-12-04', status: 'processing', today: '2026-12-04', hour: 16 }),
+    ).toBe(true);
+    expect(
+      isOverdueUnshipped({ targetShipDate: '2026-12-03', status: 'processing', today: '2026-12-04', hour: 9 }),
+    ).toBe(true);
+    expect(
+      isOverdueUnshipped({ targetShipDate: '2026-12-04', status: 'shipped', today: '2026-12-04', hour: 18 }),
+    ).toBe(false);
+  });
+
+  it('reads a fixed instant in Asia/Hong_Kong', () => {
+    const clock = hkClock(new Date('2026-12-04T07:30:00.000Z'));
+    expect(clock.ymd).toBe('2026-12-04');
+    expect(clock.hour).toBe(15);
+    expect(clock.minute).toBe(30);
+  });
+});
+
+describe('wedding gift updates', () => {
+  it('tags a new order once and does not also tag the initial quantity', () => {
+    expect(
+      buildWeddingGiftUpdateEvents({
+        inserted: true,
+        nextAddress: '九龍尖沙咀廣東道1號',
+        nextFields: { qty_osmanthus: '50' },
+      }),
+    ).toEqual([{ tag: '新訂單', headline: '新回禮訂單', signature: 'new' }]);
+  });
+
+  it('tags a quantity change and keeps the address on an address change', () => {
+    const events = buildWeddingGiftUpdateEvents({
+      inserted: false,
+      previousAddress: '九龍舊址',
+      nextAddress: '九龍尖沙咀廣東道1號',
+      previousFields: { qty_osmanthus: '50', qty_rock_sugar: '10' },
+      nextFields: { qty_osmanthus: '70', qty_rock_sugar: '10' },
+    });
+    expect(events.map((event) => event.tag)).toEqual(['改數量', '改地址']);
+    expect(events[0].headline).toBe('桂花 50→70樽');
+    expect(events[1].headline).toContain('九龍尖沙咀廣東道1號');
+  });
+
+  it('emits nothing when quantity and address are unchanged', () => {
+    expect(
+      buildWeddingGiftUpdateEvents({
+        inserted: false,
+        previousAddress: '九龍尖沙咀',
+        nextAddress: '九龍尖沙咀',
+        previousFields: { qty_red_date: '4' },
+        nextFields: { qty_red_date: '4' },
+      }),
+    ).toEqual([]);
+  });
+});
+
+describe('ops page model', () => {
+  const today = '2026-12-04';
+  const orders: OpsSourceOrder[] = [
+    woo({
+      id: 1,
+      orderNumber: '1045',
+      name: 'Ada',
+      targetShipDate: today,
+      deliveryDate: '2026-12-05',
+      notes: '門市自取',
+      waybill: WAYBILL,
+      waybillSynced: true,
+    }),
+    woo({
+      id: 2,
+      orderNumber: '1046',
+      name: 'Ben',
+      targetShipDate: '2026-12-05',
+      deliveryDate: '2026-12-06',
+      status: 'processing',
+    }),
+    woo({
+      id: 3,
+      orderNumber: '1047',
+      name: 'Already sent',
+      targetShipDate: today,
+      deliveryDate: '2026-12-05',
+      status: 'shipped',
+      waybill: 'SF9999999999999',
+      waybillSynced: true,
+    }),
+    woo({
+      id: 4,
+      orderNumber: '1048',
+      name: 'Later',
+      targetShipDate: '2026-12-15',
+      deliveryDate: '2026-12-16',
+    }),
+  ];
+
+  function model(hour = 10, events: OpsStoredEvent[] = []) {
+    return buildOpsPageModel({
+      wooOrders: orders,
+      giftRecent: [
+        {
+          id: 9,
+          orderNumber: 'W-88',
+          externalId: 'task88',
+          name: 'Chan',
+          status: 'OPEN',
+          notes: '',
+          deliveryDate: '',
+          targetShipDate: '',
+          targetOverridden: false,
+          waybill: '',
+          createdDate: '2026-12-02',
+          sourceUrl: 'https://app.clickup.com/t/task88',
+          waybillSynced: false,
+        },
+      ],
+      events,
+      today,
+      hour,
+      month: { year: 2026, month: 12 },
+      nestieeConfigured: true,
+      clickupConfigured: true,
+    });
+  }
+
+  it('pins today-unshipped orders and keeps shipped orders off that pin', () => {
+    const page = model();
+    expect(page.wooOrders.map((row) => row.orderNumber)).toEqual(['1045', '1046', '1048']);
+    expect(page.wooOrders[0].pinned).toBe(true);
+    expect(page.wooOrders.slice(1).every((row) => !row.pinned)).toBe(true);
+    expect(page.anomalies.map((row) => row.orderNumber)).toEqual(['1045']);
+    expect(page.board.some((row) => row.tag === '異常')).toBe(false);
+    expect(page.board.find((row) => row.orderNumber === '1045')?.tag).toBe('今日要寄');
+    expect(page.board.find((row) => row.orderNumber === '1046')?.tag).toBe('明日要寄');
+  });
+
+  it('marks today red only after the cutoff and counts ship days on the calendar', () => {
+    expect(model(10).wooOrders[0].overdue).toBe(false);
+    expect(model(10).wooOrders[0].tone).toBe('today');
+    expect(model(16).wooOrders[0].overdue).toBe(true);
+    expect(model(16).wooOrders[0].tone).toBe('overdue');
+    const dec15 = model().calendar.days.find((day) => day.date === '2026-12-15');
+    expect(dec15?.count).toBe(1);
+    expect(dec15?.label).toBe('12月15日（1單）');
+    expect(formatCalendarDayLabel('2026-12-15', 5)).toBe('12月15日（5單）');
+    const todayCell = model().calendar.days.find((day) => day.date === today);
+    expect(todayCell?.count).toBe(2);
+  });
+
+  it('shows 回禮 quantity and address tags with a ClickUp link, separate from Woo rows', () => {
+    const events: OpsStoredEvent[] = [
+      {
+        id: 7,
+        orderId: 20,
+        tag: '改地址',
+        orderNumber: 'W-20',
+        customerName: 'Lee',
+        eventDate: '2026-12-04',
+        headline: '地址改為：九龍尖沙咀廣東道1號',
+        sourceUrl: 'https://app.clickup.com/t/abc',
+      },
+    ];
+    const page = model(10, events);
+    const address = page.board.find((row) => row.tag === '改地址');
+    expect(address?.headline).toContain('九龍尖沙咀廣東道1號');
+    expect(address?.sourceUrl).toBe('https://app.clickup.com/t/abc');
+    expect(address?.tone).toBe('change');
+    expect(page.board.some((row) => row.tag === '新訂單' && row.orderNumber === 'W-88')).toBe(true);
+    expect(filterBoardRows(page.board, 'gift').every((row) => row.source === 'gift')).toBe(true);
+    expect(filterBoardRows(page.board, 'woo').every((row) => row.source === 'woo')).toBe(true);
+  });
+});
+
+describe('route permission', () => {
+  it('reuses the orders section so existing sessions can open the page', () => {
+    expect(sectionForPagePath('/ops-updates')).toBe('orders');
+    expect(sectionForApiPath('/api/orders/ops-updates')).toBe('orders');
+    expect(sectionForApiPath('/api/orders/ops-updates/reschedule')).toBe('orders');
+    expect(sectionForApiPath('/api/orders/ops-updates/sync')).toBe('orders');
+  });
+});

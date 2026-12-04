@@ -363,6 +363,33 @@ export interface OpsBoardRow {
   sourceUrl: string;
   localUrl: string;
   tone: OpsTone;
+  /** Synced Nestiee status. Gift rows leave this empty. */
+  status?: string;
+}
+
+/**
+ * Stored Nestiee statuses from `mapNestieeWooStatus`. Draft, cancelled, and refunded
+ * are dropped at ingest, so they are not options.
+ * Default 處理中 is `processing` — Vanessa: 處理中 equals not yet shipped.
+ */
+export const OPS_ONLINE_STATUS_OPTIONS = [
+  { id: 'processing', label: '處理中', storedStatus: 'processing' },
+  { id: 'pending payment', label: '待付款', storedStatus: 'pending payment' },
+  { id: 'on-hold', label: '保留', storedStatus: 'on-hold' },
+  { id: 'shipped', label: '已出貨', storedStatus: 'shipped' },
+  { id: 'completed', label: '已完成', storedStatus: 'completed' },
+] as const;
+
+export type OpsOnlineStatusFilter = 'all' | (typeof OPS_ONLINE_STATUS_OPTIONS)[number]['id'];
+
+export const OPS_ONLINE_STATUS_DEFAULT: OpsOnlineStatusFilter = 'processing';
+
+export function matchesOnlineStatus(
+  status: string | null | undefined,
+  filter: OpsOnlineStatusFilter,
+): boolean {
+  if (filter === 'all') return true;
+  return String(status || '').trim().toLowerCase() === filter;
 }
 
 export interface OpsWooRow {
@@ -425,21 +452,28 @@ export interface OpsSummaryPart {
  * and the online-only sections (ship table, calendar, reschedule log).
  */
 export function scopeOpsDashboard(
-  model: Pick<OpsPageModel, 'anomalies' | 'board' | 'summary'>,
+  model: Pick<OpsPageModel, 'anomalies' | 'board' | 'summary' | 'wooOrders'>,
   filter: OpsBoardFilter,
+  onlineStatus: OpsOnlineStatusFilter = OPS_ONLINE_STATUS_DEFAULT,
 ): {
   anomalies: OpsAnomalyRow[];
   explainWooAnomaly: boolean;
   board: OpsBoardRow[];
+  wooOrders: OpsWooRow[];
   showWooSections: boolean;
   summaryParts: OpsSummaryPart[];
 } {
-  const board = filterBoardRows(model.board, filter);
+  const wooBoard = model.board.filter((row) => row.source !== 'woo' || matchesOnlineStatus(row.status, onlineStatus));
+  const board = filterBoardRows(wooBoard, filter);
+  const wooOrders = model.wooOrders.filter((row) => matchesOnlineStatus(row.status, onlineStatus));
+  const anomalies =
+    filter === 'gift' ? [] : model.anomalies.filter((row) => matchesOnlineStatus(row.status, onlineStatus));
   if (filter === 'gift') {
     return {
-      anomalies: [],
+      anomalies,
       explainWooAnomaly: false,
       board,
+      wooOrders,
       showWooSections: false,
       summaryParts: [
         { label: '回禮更新', value: board.length, unit: '項' },
@@ -447,30 +481,25 @@ export function scopeOpsDashboard(
       ],
     };
   }
-  if (filter === 'woo') {
-    return {
-      anomalies: model.anomalies,
-      explainWooAnomaly: true,
-      board,
-      showWooSections: true,
-      summaryParts: [
-        { label: '今日要寄', value: model.summary.todayShip, unit: '單' },
-        { label: '明日要寄', value: model.summary.tomorrowShip, unit: '單' },
-        { label: '異常', value: model.anomalies.length, unit: '單' },
-      ],
-    };
+  const summaryParts: OpsSummaryPart[] = [
+    { label: '今日要寄', value: wooOrders.filter((row) => row.pinned).length, unit: '單' },
+    { label: '明日要寄', value: board.filter((row) => row.tag === '明日要寄').length, unit: '單' },
+    { label: '異常', value: anomalies.length, unit: '單' },
+  ];
+  if (filter !== 'woo') {
+    summaryParts.push({
+      label: '回禮更新',
+      value: board.filter((row) => row.source === 'gift').length,
+      unit: '項',
+    });
   }
   return {
-    anomalies: model.anomalies,
+    anomalies,
     explainWooAnomaly: true,
     board,
+    wooOrders,
     showWooSections: true,
-    summaryParts: [
-      { label: '今日要寄', value: model.summary.todayShip, unit: '單' },
-      { label: '明日要寄', value: model.summary.tomorrowShip, unit: '單' },
-      { label: '異常', value: model.summary.anomalies, unit: '單' },
-      { label: '回禮更新', value: model.summary.giftUpdates, unit: '項' },
-    ],
+    summaryParts,
   };
 }
 
@@ -526,8 +555,8 @@ export function buildOpsPageModel(input: {
 
   const wooTable: OpsWooRow[] = [];
   for (const order of input.wooOrders) {
-    if (isNestieeShippedStatus(order.status)) continue;
     if (!order.targetShipDate || order.targetShipDate > horizonEnd) continue;
+    const shipped = isNestieeShippedStatus(order.status);
     const tone = toneForTarget(order.targetShipDate, order.status, today, tomorrow, hour);
     wooTable.push({
       orderId: order.id,
@@ -539,7 +568,7 @@ export function buildOpsPageModel(input: {
       status: order.status,
       sourceUrl: order.sourceUrl,
       localUrl: localUrl(order.id),
-      pinned: order.targetShipDate === today,
+      pinned: order.targetShipDate === today && !shipped,
       overdue: tone === 'overdue',
       tone,
     });
@@ -568,6 +597,7 @@ export function buildOpsPageModel(input: {
       sourceUrl: order.sourceUrl,
       localUrl: localUrl(order.id),
       tone,
+      status: order.status,
     });
   }
 

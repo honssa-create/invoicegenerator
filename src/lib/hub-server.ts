@@ -37,6 +37,7 @@ import {
   type WooAddressLike,
   type WooLineItemLike,
 } from './orders';
+import { extractWooWaybill } from './ops-updates';
 import { getOrder } from './order-server';
 import { trySyncCustomerFromOrderRecord } from './customer-server';
 import { getWooStoreConfigs } from './woocommerce';
@@ -152,6 +153,38 @@ async function applyHubShipKitchenAllocation(
   }
 }
 
+/** Record 回禮 new-order / quantity / address lines. Failures must not block Hub sync. */
+async function recordGiftOpsUpdate(
+  userId: number,
+  orderId: number,
+  inserted: boolean,
+  input: HubOrderUpsertInput,
+  previousAddress: string,
+  nextAddress: string,
+  previousFields: Record<string, unknown>,
+  nextFields: Record<string, unknown>,
+): Promise<void> {
+  if (input.source_platform !== 'clickup' || !orderId) return;
+  try {
+    const { recordClickUpOpsUpdate } = await import('./ops-updates-server');
+    const payload = input.raw_payload as { url?: string } | undefined;
+    await recordClickUpOpsUpdate(userId, {
+      inserted,
+      orderId,
+      orderNumber: input.external_po_number?.trim() || input.original_order_id,
+      customerName: input.customer_name,
+      previousAddress,
+      nextAddress,
+      previousFields,
+      nextFields,
+      taskId: input.original_order_id,
+      taskUrl: typeof payload?.url === 'string' ? payload.url : '',
+    });
+  } catch (err) {
+    console.error('[ops-updates] gift update log failed', err);
+  }
+}
+
 /** Upsert external order — never deletes local rows. */
 export async function upsertHubOrder(
   userId: number,
@@ -230,6 +263,12 @@ export async function upsertHubOrder(
     if (receiptDate) {
       fields.due_date = receiptDate;
       fields.client_delivery_date = receiptDate;
+    }
+
+    // Waybill for 營運異常. Skip when the payload has no meta_data so a partial
+    // webhook cannot wipe a waybill already stored from a full order fetch.
+    if (Array.isArray(payload.meta_data)) {
+      fields.woo_waybill = extractWooWaybill(payload);
     }
 
     const verified = fields.payment_verified === true || fields.payment_verified === 'true';
@@ -442,6 +481,16 @@ export async function upsertHubOrder(
       existing.id,
       userId
     );
+    await recordGiftOpsUpdate(
+      userId,
+      existing.id,
+      false,
+      input,
+      existing.shipping_address || '',
+      (shippingAddress?.trim() || existing.shipping_address || '').trim(),
+      previousFields,
+      fields,
+    );
     await syncCustomerAfterHubOrder(userId, existing.id);
     await applyHubShipKitchenAllocation(userId, existing.id, {
       status: previousStatus,
@@ -491,6 +540,16 @@ export async function upsertHubOrder(
   });
 
   const orderId = Number(result.lastInsertRowid);
+  await recordGiftOpsUpdate(
+    userId,
+    orderId,
+    true,
+    input,
+    '',
+    (shippingAddress || '').trim(),
+    previousFields,
+    fields,
+  );
   await syncCustomerAfterHubOrder(userId, orderId);
   await applyHubShipKitchenAllocation(userId, orderId, {
     status: '',

@@ -414,6 +414,66 @@ export function filterBoardRows(rows: OpsBoardRow[], filter: OpsBoardFilter): Op
   return rows;
 }
 
+export interface OpsSummaryPart {
+  label: string;
+  value: number;
+  unit: '單' | '項';
+}
+
+/**
+ * Page-level category. 回禮 has no anomaly rule, so that focus hides Woo anomalies
+ * and the online-only sections (ship table, calendar, reschedule log).
+ */
+export function scopeOpsDashboard(
+  model: Pick<OpsPageModel, 'anomalies' | 'board' | 'summary'>,
+  filter: OpsBoardFilter,
+): {
+  anomalies: OpsAnomalyRow[];
+  explainWooAnomaly: boolean;
+  board: OpsBoardRow[];
+  showWooSections: boolean;
+  summaryParts: OpsSummaryPart[];
+} {
+  const board = filterBoardRows(model.board, filter);
+  if (filter === 'gift') {
+    return {
+      anomalies: [],
+      explainWooAnomaly: false,
+      board,
+      showWooSections: false,
+      summaryParts: [
+        { label: '回禮更新', value: board.length, unit: '項' },
+        { label: '異常', value: 0, unit: '單' },
+      ],
+    };
+  }
+  if (filter === 'woo') {
+    return {
+      anomalies: model.anomalies,
+      explainWooAnomaly: true,
+      board,
+      showWooSections: true,
+      summaryParts: [
+        { label: '今日要寄', value: model.summary.todayShip, unit: '單' },
+        { label: '明日要寄', value: model.summary.tomorrowShip, unit: '單' },
+        { label: '異常', value: model.anomalies.length, unit: '單' },
+      ],
+    };
+  }
+  return {
+    anomalies: model.anomalies,
+    explainWooAnomaly: true,
+    board,
+    showWooSections: true,
+    summaryParts: [
+      { label: '今日要寄', value: model.summary.todayShip, unit: '單' },
+      { label: '明日要寄', value: model.summary.tomorrowShip, unit: '單' },
+      { label: '異常', value: model.summary.anomalies, unit: '單' },
+      { label: '回禮更新', value: model.summary.giftUpdates, unit: '項' },
+    ],
+  };
+}
+
 function localUrl(orderId: number | null): string {
   return orderId ? `/orders/${orderId}` : '';
 }

@@ -7,6 +7,7 @@ import {
   extractWooWaybill,
   filterBoardRows,
   formatCalendarDayLabel,
+  scopeOpsDashboard,
   formatRescheduleLine,
   hkClock,
   isOverdueUnshipped,
@@ -306,6 +307,39 @@ describe('ops page model', () => {
     expect(page.board.some((row) => row.tag === '新訂單' && row.orderNumber === 'W-88')).toBe(true);
     expect(filterBoardRows(page.board, 'gift').every((row) => row.source === 'gift')).toBe(true);
     expect(filterBoardRows(page.board, 'woo').every((row) => row.source === 'woo')).toBe(true);
+  });
+
+  it('scopes the whole dashboard, and 回禮 does not keep Woo anomalies', () => {
+    const page = model(10, [
+      {
+        id: 7,
+        orderId: 20,
+        tag: '改地址',
+        orderNumber: 'W-20',
+        customerName: 'Lee',
+        eventDate: '2026-12-04',
+        headline: '地址改為：九龍尖沙咀廣東道1號',
+        sourceUrl: 'https://app.clickup.com/t/abc',
+      },
+    ]);
+    const gift = scopeOpsDashboard(page, 'gift');
+    expect(gift.anomalies).toEqual([]);
+    expect(gift.explainWooAnomaly).toBe(false);
+    expect(gift.showWooSections).toBe(false);
+    expect(gift.board.every((row) => row.source === 'gift')).toBe(true);
+    expect(gift.summaryParts.map((part) => part.label)).toEqual(['回禮更新', '異常']);
+    expect(gift.summaryParts.find((part) => part.label === '今日要寄')).toBeUndefined();
+
+    const woo = scopeOpsDashboard(page, 'woo');
+    expect(woo.showWooSections).toBe(true);
+    expect(woo.anomalies.map((row) => row.orderNumber)).toEqual(['1045']);
+    expect(woo.board.every((row) => row.source === 'woo')).toBe(true);
+    expect(woo.summaryParts.map((part) => part.label)).toEqual(['今日要寄', '明日要寄', '異常']);
+
+    const all = scopeOpsDashboard(page, 'all');
+    expect(all.showWooSections).toBe(true);
+    expect(all.anomalies.map((row) => row.orderNumber)).toEqual(['1045']);
+    expect(all.summaryParts.map((part) => part.label)).toEqual(['今日要寄', '明日要寄', '異常', '回禮更新']);
   });
 });
 

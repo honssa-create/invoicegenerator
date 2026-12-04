@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'r
 import Link from 'next/link';
 import AppLayout from '@/components/AppLayout';
 import { useAuth } from '@/components/AuthProvider';
-import type { OpsBoardFilter, OpsBoardRow, OpsPageModel, OpsTone, OpsWooRow } from '@/lib/ops-updates';
+import { scopeOpsDashboard, type OpsBoardFilter, type OpsBoardRow, type OpsPageModel, type OpsTone, type OpsWooRow } from '@/lib/ops-updates';
 
 type RescheduleEntry = { id: number; line: string; createdAt: string };
 
@@ -91,12 +91,11 @@ export default function OpsUpdatesPage() {
     };
   }, [load, month]);
 
-  const board = useMemo(() => {
-    const rows = page?.board || [];
-    if (filter === 'gift') return rows.filter((row) => row.source === 'gift');
-    if (filter === 'woo') return rows.filter((row) => row.source === 'woo');
-    return rows;
+  const scoped = useMemo(() => {
+    if (!page) return null;
+    return scopeOpsDashboard(page, filter);
   }, [page, filter]);
+  const board = scoped?.board || [];
 
   async function syncNow() {
     setSyncing(true);
@@ -164,6 +163,25 @@ export default function OpsUpdatesPage() {
         )}
       </div>
 
+      <div
+        className="mb-6 inline-flex rounded-lg border border-gray-300 bg-white p-1 text-sm shadow-sm"
+        role="tablist"
+        aria-label="全部 / 回禮訂單 / 網上訂單"
+      >
+        {FILTERS.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            role="tab"
+            aria-selected={filter === item.id}
+            onClick={() => setFilter(item.id)}
+            className={`rounded-md px-4 py-2 ${filter === item.id ? 'bg-gray-900 text-white' : 'text-gray-700 hover:bg-gray-50'}`}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+
       <section className="mb-6 rounded-xl border border-red-200 bg-white shadow-sm">
         <div className="border-b border-red-100 px-4 py-3 sm:px-5">
           <h2 className="text-base font-bold" style={{ color: '#c00' }}>
@@ -172,9 +190,9 @@ export default function OpsUpdatesPage() {
         </div>
         {loading && !page ? (
           <p className="px-4 py-6 text-sm text-gray-500 sm:px-5">載入中…</p>
-        ) : page && page.anomalies.length > 0 ? (
+        ) : scoped && scoped.anomalies.length > 0 ? (
           <ul className="divide-y divide-gray-100">
-            {page.anomalies.map((row) => (
+            {scoped.anomalies.map((row) => (
               <li key={row.orderId} className="grid gap-1 px-4 py-3 text-sm sm:grid-cols-[7rem_10rem_1fr_auto] sm:items-center sm:px-5">
                 <span className="font-mono font-semibold text-gray-900">#{row.orderNumber}</span>
                 <span className="text-gray-800">{row.name}</span>
@@ -189,12 +207,12 @@ export default function OpsUpdatesPage() {
         ) : (
           <div className="px-4 py-6 text-sm text-gray-600 sm:px-5">
             <p className="font-medium text-gray-800">目前沒有異常。</p>
-            <p className="mt-1">
-              網上訂單已有運單，但 Woo 狀態未更新為已寄出或已完成時，會列在這裡。
-              {page && !page.waybillSyncSeen
-                ? ' 運單會在下次 nestiee 同步時從 Woo 訂單讀入。'
-                : ''}
-            </p>
+            {scoped?.explainWooAnomaly && (
+              <p className="mt-1">
+                網上訂單已有運單，但 Woo 狀態未更新為已寄出或已完成時，會列在這裡。
+                {page && !page.waybillSyncSeen ? ' 運單會在下次 nestiee 同步時從 Woo 訂單讀入。' : ''}
+              </p>
+            )}
           </div>
         )}
       </section>
@@ -217,30 +235,18 @@ export default function OpsUpdatesPage() {
       )}
 
       <section className="mb-6 rounded-xl border border-gray-200 bg-white shadow-sm">
-        <div className="flex flex-col gap-3 border-b border-gray-100 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5">
-          <div>
-            <h2 className="text-base font-semibold text-gray-900">更新一覽</h2>
-            {page && (
-              <p className="mt-1 text-sm text-gray-600">
-                今日要寄 <strong>{page.summary.todayShip}</strong> 單 · 明日要寄 <strong>{page.summary.tomorrowShip}</strong> 單 · 異常{' '}
-                <strong>{page.summary.anomalies}</strong> 單 · 回禮更新 <strong>{page.summary.giftUpdates}</strong> 項
-              </p>
-            )}
-          </div>
-          <div className="inline-flex rounded-lg border border-gray-200 p-0.5 text-sm" role="tablist" aria-label="更新範圍">
-            {FILTERS.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                role="tab"
-                aria-selected={filter === item.id}
-                onClick={() => setFilter(item.id)}
-                className={`rounded-md px-3 py-1.5 ${filter === item.id ? 'bg-gray-900 text-white' : 'text-gray-600 hover:bg-gray-50'}`}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
+        <div className="border-b border-gray-100 px-4 py-3 sm:px-5">
+          <h2 className="text-base font-semibold text-gray-900">更新一覽</h2>
+          {scoped && (
+            <p className="mt-1 text-sm text-gray-600">
+              {scoped.summaryParts.map((part, index) => (
+                <span key={part.label}>
+                  {index > 0 ? ' · ' : ''}
+                  {part.label} <strong>{part.value}</strong> {part.unit}
+                </span>
+              ))}
+            </p>
+          )}
         </div>
         {board.length === 0 ? (
           <p className="px-4 py-6 text-sm text-gray-500 sm:px-5">
@@ -265,6 +271,8 @@ export default function OpsUpdatesPage() {
         )}
       </section>
 
+      {scoped?.showWooSections && (
+      <>
       <section className="mb-6 rounded-xl border border-gray-200 bg-white shadow-sm">
         <div className="border-b border-gray-100 px-4 py-3 sm:px-5">
           <h2 className="text-base font-semibold text-gray-900">網上訂單</h2>
@@ -395,6 +403,8 @@ export default function OpsUpdatesPage() {
           </ul>
         )}
       </section>
+      </>
+      )}
     </AppLayout>
   );
 }

@@ -336,6 +336,8 @@ export interface OpsStoredEvent {
   orderNumber: string;
   customerName: string;
   eventDate: string;
+  /** HH:MM in Asia/Hong_Kong when the row stored a clock time. Empty when only a date exists. */
+  eventTime?: string;
   headline: string;
   sourceUrl: string;
 }
@@ -365,6 +367,72 @@ export interface OpsBoardRow {
   tone: OpsTone;
   /** Synced Nestiee status. Gift rows leave this empty. */
   status?: string;
+  /** HH:MM when the gift event stored a clock time. */
+  eventTime?: string;
+}
+
+/** Clock time from a stored timestamp. A date-only value stays empty — no invented time. */
+export function eventClockTime(raw: string | null | undefined): string {
+  const match = String(raw || '').match(/(?:^|\s)(\d{2}):(\d{2})(?::\d{2})?/);
+  if (!match) return '';
+  return `${match[1]}:${match[2]}`;
+}
+
+export function formatGiftDayHeading(iso: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if (!match) return iso;
+  return `${match[1]}年${Number(match[2])}月${Number(match[3])}日`;
+}
+
+/** `#W-20 Lee｜改地址｜地址改為：…` */
+export function formatGiftUpdateDetail(row: {
+  orderNumber?: string;
+  name?: string;
+  tag?: string;
+  headline?: string;
+}): string {
+  const number = String(row.orderNumber || '').replace(/^#/, '').trim() || '—';
+  const name = String(row.name || '').trim() || '—';
+  const tag = String(row.tag || '').trim() || '—';
+  const headline = String(row.headline || '').trim() || '—';
+  return `#${number} ${name}｜${tag}｜${headline}`;
+}
+
+export function isGiftChangeTag(tag: string | null | undefined): boolean {
+  return tag === '改數量' || tag === '改地址';
+}
+
+export interface GiftUpdateDay {
+  date: string;
+  heading: string;
+  rows: OpsBoardRow[];
+}
+
+/** Gift updates grouped by the Hong Kong calendar day of the event, newest day first. */
+export function groupGiftUpdatesByDay(rows: OpsBoardRow[]): GiftUpdateDay[] {
+  const gift = rows.filter((row) => row.source === 'gift' && row.date);
+  const byDate = new Map<string, OpsBoardRow[]>();
+  for (const row of gift) {
+    const list = byDate.get(row.date) || [];
+    list.push(row);
+    byDate.set(row.date, list);
+  }
+  return [...byDate.entries()]
+    .sort((a, b) => (a[0] < b[0] ? 1 : -1))
+    .map(([date, dayRows]) => ({
+      date,
+      heading: formatGiftDayHeading(date),
+      rows: [...dayRows].sort((a, b) => {
+        const timeA = a.eventTime || '';
+        const timeB = b.eventTime || '';
+        if (timeA !== timeB) {
+          if (!timeA) return 1;
+          if (!timeB) return -1;
+          return timeA < timeB ? 1 : -1;
+        }
+        return a.key < b.key ? 1 : -1;
+      }),
+    }));
 }
 
 /**
@@ -459,12 +527,18 @@ export function scopeOpsDashboard(
   anomalies: OpsAnomalyRow[];
   explainWooAnomaly: boolean;
   board: OpsBoardRow[];
+  /** Online rows for the flat 更新一覽. Gift rows are not repeated here. */
+  onlineBoard: OpsBoardRow[];
+  giftDays: GiftUpdateDay[];
   wooOrders: OpsWooRow[];
   showWooSections: boolean;
+  showGiftDaily: boolean;
   summaryParts: OpsSummaryPart[];
 } {
   const wooBoard = model.board.filter((row) => row.source !== 'woo' || matchesOnlineStatus(row.status, onlineStatus));
   const board = filterBoardRows(wooBoard, filter);
+  const onlineBoard = board.filter((row) => row.source === 'woo');
+  const giftDays = filter === 'woo' ? [] : groupGiftUpdatesByDay(board);
   const wooOrders = model.wooOrders.filter((row) => matchesOnlineStatus(row.status, onlineStatus));
   const anomalies =
     filter === 'gift' ? [] : model.anomalies.filter((row) => matchesOnlineStatus(row.status, onlineStatus));
@@ -473,8 +547,11 @@ export function scopeOpsDashboard(
       anomalies,
       explainWooAnomaly: false,
       board,
+      onlineBoard,
+      giftDays,
       wooOrders,
       showWooSections: false,
+      showGiftDaily: true,
       summaryParts: [
         { label: '回禮更新', value: board.length, unit: '項' },
         { label: '異常', value: 0, unit: '單' },
@@ -497,8 +574,11 @@ export function scopeOpsDashboard(
     anomalies,
     explainWooAnomaly: true,
     board,
+    onlineBoard,
+    giftDays,
     wooOrders,
     showWooSections: true,
+    showGiftDaily: filter !== 'woo',
     summaryParts,
   };
 }
@@ -617,6 +697,7 @@ export function buildOpsPageModel(input: {
       sourceUrl: event.sourceUrl,
       localUrl: localUrl(event.orderId),
       tone,
+      eventTime: event.eventTime || '',
     });
   }
   for (const order of input.giftRecent) {

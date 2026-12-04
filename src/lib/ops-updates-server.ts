@@ -8,6 +8,7 @@ import {
   buildWeddingGiftUpdateEvents,
   clickUpTaskUrl,
   deliveryWindowForShipMonth,
+  eventClockTime,
   formatRescheduleLine,
   hkClock,
   nestieeWaybill,
@@ -147,7 +148,7 @@ export async function loadOpsPage(userId: number, monthRaw: string | null): Prom
       .all(userId, window.from, window.to, giftSince) as Promise<OrderRow[]>,
     db
       .prepare(
-        `SELECT id, order_id, tag, order_number, customer_name, event_date, headline, source_url
+        `SELECT id, order_id, tag, order_number, customer_name, event_date, headline, source_url, created_at
          FROM ops_update_events
          WHERE user_id = ? AND source = 'gift'
          ORDER BY id DESC
@@ -163,6 +164,7 @@ export async function loadOpsPage(userId: number, monthRaw: string | null): Prom
         event_date: string | null;
         headline: string;
         source_url: string | null;
+        created_at: string | null;
       }[]
     >,
   ]);
@@ -183,6 +185,7 @@ export async function loadOpsPage(userId: number, monthRaw: string | null): Prom
     orderNumber: row.order_number || '',
     customerName: row.customer_name || '',
     eventDate: normalizeIsoDate(row.event_date) || String(row.event_date || '').slice(0, 10),
+    eventTime: eventClockTime(row.created_at),
     headline: row.headline,
     sourceUrl: row.source_url || '',
   }));

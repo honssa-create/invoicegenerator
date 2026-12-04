@@ -7,6 +7,8 @@ import { useAuth } from '@/components/AuthProvider';
 import {
   OPS_ONLINE_STATUS_DEFAULT,
   OPS_ONLINE_STATUS_OPTIONS,
+  formatGiftUpdateDetail,
+  isGiftChangeTag,
   scopeOpsDashboard,
   type OpsBoardFilter,
   type OpsBoardRow,
@@ -106,7 +108,8 @@ export default function OpsUpdatesPage() {
     if (!page) return null;
     return scopeOpsDashboard(page, filter, onlineStatus);
   }, [page, filter, onlineStatus]);
-  const board = scoped?.board || [];
+  const onlineBoard = scoped?.onlineBoard || [];
+  const giftDays = scoped?.giftDays || [];
 
   async function syncNow() {
     setSyncing(true);
@@ -264,10 +267,11 @@ export default function OpsUpdatesPage() {
         </div>
       )}
 
+      {filter !== 'gift' && (
       <section className="mb-6 rounded-xl border border-gray-200 bg-white shadow-sm">
         <div className="border-b border-gray-100 px-4 py-3 sm:px-5">
           <h2 className="text-base font-semibold text-gray-900">更新一覽</h2>
-          {scoped && (
+          {scoped && filter !== 'all' && (
             <p className="mt-1 text-sm text-gray-600">
               {scoped.summaryParts.map((part, index) => (
                 <span key={part.label}>
@@ -277,13 +281,16 @@ export default function OpsUpdatesPage() {
               ))}
             </p>
           )}
+          {filter === 'all' && scoped && (
+            <p className="mt-1 text-sm text-gray-600">
+              今日要寄 <strong>{scoped.summaryParts.find((part) => part.label === '今日要寄')?.value ?? 0}</strong> 單 · 明日要寄{' '}
+              <strong>{scoped.summaryParts.find((part) => part.label === '明日要寄')?.value ?? 0}</strong> 單 · 異常{' '}
+              <strong>{scoped.summaryParts.find((part) => part.label === '異常')?.value ?? 0}</strong> 單
+            </p>
+          )}
         </div>
-        {board.length === 0 ? (
-          <p className="px-4 py-6 text-sm text-gray-500 sm:px-5">
-            {filter === 'gift'
-              ? '這個範圍暫無回禮更新。下次 ClickUp 同步若有新訂單、改數量或改地址，會列在這裡，並附上地址。'
-              : '這個範圍暫無更新。'}
-          </p>
+        {onlineBoard.length === 0 ? (
+          <p className="px-4 py-6 text-sm text-gray-500 sm:px-5">這個範圍暫無網上訂單更新。</p>
         ) : (
           <ul className="divide-y divide-gray-100">
             <li className="hidden grid-cols-[6.5rem_9rem_6.5rem_5.5rem_1fr_4.5rem] gap-3 px-5 py-2 text-xs font-medium uppercase tracking-wide text-gray-400 sm:grid">
@@ -294,12 +301,74 @@ export default function OpsUpdatesPage() {
               <span>重點</span>
               <span>來源</span>
             </li>
-            {board.map((row) => (
+            {onlineBoard.map((row) => (
               <BoardLine key={row.key} row={row} />
             ))}
           </ul>
         )}
       </section>
+      )}
+
+      {scoped?.showGiftDaily && (
+        <section className="mb-6 rounded-xl border border-gray-200 bg-white shadow-sm">
+          <div className="border-b border-gray-100 px-4 py-3 sm:px-5">
+            <h2 className="text-base font-semibold text-gray-900">回禮每日更新</h2>
+            {filter === 'gift' && scoped && (
+              <p className="mt-1 text-sm text-gray-600">
+                {scoped.summaryParts.map((part, index) => (
+                  <span key={part.label}>
+                    {index > 0 ? ' · ' : ''}
+                    {part.label} <strong>{part.value}</strong> {part.unit}
+                  </span>
+                ))}
+              </p>
+            )}
+            <p className="mt-1 text-sm text-gray-500">
+              紅色係改過（改數量、改地址）。新訂單不是修改。有記錄時間先顯示時間。
+            </p>
+          </div>
+          {giftDays.length === 0 ? (
+            <p className="px-4 py-6 text-sm text-gray-500 sm:px-5">
+              尚未有回禮更新。下次 ClickUp 同步若有新訂單、改數量或改地址，會按更新日期列在這裡。
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[40rem] text-sm">
+                <thead>
+                  <tr className="border-b border-gray-200 text-left text-xs font-medium text-gray-400">
+                    <th className="whitespace-nowrap px-4 py-2 sm:px-5">更新日期</th>
+                    <th className="px-4 py-2">更新咗咩</th>
+                    <th className="whitespace-nowrap px-4 py-2 sm:px-5">ClickUp</th>
+                  </tr>
+                </thead>
+                {giftDays.map((day) => (
+                  <tbody key={day.date}>
+                    <tr className="bg-gray-50">
+                      <td colSpan={3} className="px-4 py-2 text-sm font-semibold text-gray-900 sm:px-5">
+                        {day.heading}
+                      </td>
+                    </tr>
+                    {day.rows.map((row) => {
+                      const changed = isGiftChangeTag(row.tag);
+                      return (
+                        <tr key={row.key} className="border-b border-gray-100 align-top">
+                          <td className="whitespace-nowrap px-4 py-3 text-gray-700 sm:px-5">{row.eventTime || '—'}</td>
+                          <td className="px-4 py-3" style={changed ? { color: '#c00', fontWeight: 700 } : undefined}>
+                            {formatGiftUpdateDetail(row)}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 sm:px-5">
+                            <SourceLink href={row.sourceUrl} label="ClickUp" />
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                ))}
+              </table>
+            </div>
+          )}
+        </section>
+      )}
 
       {scoped?.showWooSections && (
       <>

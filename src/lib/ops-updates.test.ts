@@ -4,9 +4,13 @@ import {
   OPS_TARGET_SHIP_OFFSET_DAYS,
   buildOpsPageModel,
   buildWeddingGiftUpdateEvents,
+  eventClockTime,
   extractWooWaybill,
   filterBoardRows,
   formatCalendarDayLabel,
+  formatGiftUpdateDetail,
+  groupGiftUpdatesByDay,
+  isGiftChangeTag,
   scopeOpsDashboard,
   formatRescheduleLine,
   hkClock,
@@ -14,6 +18,7 @@ import {
   isWaybillStatusAnomaly,
   nestieeWaybill,
   resolveTargetShipDate,
+  type OpsBoardRow,
   type OpsSourceOrder,
   type OpsStoredEvent,
 } from './ops-updates';
@@ -405,6 +410,97 @@ describe('ops page model', () => {
     expect(shipped.anomalies).toEqual([]);
     expect(shipped.board.filter((row) => row.source === 'woo')).toEqual([]);
     expect(shipped.board.some((row) => row.source === 'gift')).toBe(true);
+  });
+});
+
+describe('gift daily updates', () => {
+  it('groups by the update date, newest day first, and keeps a stored time', () => {
+    const days = groupGiftUpdatesByDay([
+      {
+        key: 'a',
+        source: 'gift',
+        orderId: 1,
+        orderNumber: 'W-20',
+        name: 'Lee',
+        date: '2026-12-04',
+        tag: '改地址',
+        headline: '地址改為：九龍尖沙咀廣東道1號',
+        sourceUrl: 'https://app.clickup.com/t/a',
+        localUrl: '/orders/1',
+        tone: 'change',
+        eventTime: '11:24',
+      },
+      {
+        key: 'b',
+        source: 'gift',
+        orderId: 2,
+        orderNumber: 'W-88',
+        name: 'Chan Tai Man',
+        date: '2026-12-03',
+        tag: '新訂單',
+        headline: '新回禮訂單',
+        sourceUrl: 'https://app.clickup.com/t/b',
+        localUrl: '/orders/2',
+        tone: 'plain',
+      },
+      {
+        key: 'c',
+        source: 'gift',
+        orderId: 1,
+        orderNumber: 'W-20',
+        name: 'Lee',
+        date: '2026-12-04',
+        tag: '改數量',
+        headline: '桂花 20→30樽',
+        sourceUrl: 'https://app.clickup.com/t/a',
+        localUrl: '/orders/1',
+        tone: 'change',
+        eventTime: '09:05',
+      },
+    ]);
+    expect(days.map((day) => day.date)).toEqual(['2026-12-04', '2026-12-03']);
+    expect(days[0].heading).toBe('2026年12月4日');
+    expect(days[0].rows.map((row) => row.eventTime)).toEqual(['11:24', '09:05']);
+    expect(days[1].rows[0].eventTime).toBeUndefined();
+    expect(formatGiftUpdateDetail(days[0].rows[1])).toBe('#W-20 Lee｜改數量｜桂花 20→30樽');
+    expect(formatGiftUpdateDetail(days[1].rows[0])).toBe('#W-88 Chan Tai Man｜新訂單｜新回禮訂單');
+    expect(isGiftChangeTag('改地址')).toBe(true);
+    expect(isGiftChangeTag('新訂單')).toBe(false);
+  });
+
+  it('does not invent a clock time from a date-only value', () => {
+    expect(eventClockTime('2026-12-04')).toBe('');
+    expect(eventClockTime('2026-12-04 09:15:00')).toBe('09:15');
+  });
+
+  it('keeps online rows on 全部 and puts gift updates only in the daily groups', () => {
+    const row = (partial: Partial<OpsBoardRow> & Pick<OpsBoardRow, 'key' | 'source'>): OpsBoardRow => ({
+      orderId: 1,
+      orderNumber: '1',
+      name: 'A',
+      date: '2026-12-04',
+      tag: partial.source === 'woo' ? '今日要寄' : '新訂單',
+      headline: 'x',
+      sourceUrl: '',
+      localUrl: '',
+      tone: 'plain',
+      status: partial.source === 'woo' ? 'processing' : undefined,
+      ...partial,
+    });
+    const page = {
+      anomalies: [],
+      board: [row({ key: 'w', source: 'woo' }), row({ key: 'g', source: 'gift', tag: '改地址', headline: '地址改為：九龍' })],
+      summary: { todayShip: 1, tomorrowShip: 0, anomalies: 0, giftUpdates: 1 },
+      wooOrders: [],
+    };
+    const all = scopeOpsDashboard(page, 'all', 'all');
+    expect(all.onlineBoard.map((item) => item.key)).toEqual(['w']);
+    expect(all.showGiftDaily).toBe(true);
+    expect(all.giftDays.flatMap((day) => day.rows).map((item) => item.key)).toEqual(['g']);
+    const gift = scopeOpsDashboard(page, 'gift', 'all');
+    expect(gift.onlineBoard).toEqual([]);
+    expect(gift.showGiftDaily).toBe(true);
+    expect(gift.giftDays.flatMap((day) => day.rows).some((item) => item.source === 'woo')).toBe(false);
   });
 });
 

@@ -6,17 +6,10 @@ import AppLayout from '@/components/AppLayout';
 import { useAuth } from '@/components/AuthProvider';
 import {
   buildOpsFeed,
-  type OpsFeedChip,
+  opsFeedTypeChips,
   type OpsFeedReschedule,
   type OpsPageModel,
 } from '@/lib/ops-updates';
-
-const CHIPS: { id: OpsFeedChip; label: string }[] = [
-  { id: 'all', label: '全部' },
-  { id: 'woo', label: '網上' },
-  { id: 'gift', label: '回禮' },
-  { id: 'rule', label: '規則' },
-];
 
 function SourceLink({ href, label }: { href: string; label: string }) {
   if (!href) return <span className="text-gray-400">—</span>;
@@ -32,7 +25,7 @@ export default function OpsUpdatesPage() {
   const readOnly = isSectionReadOnly('orders');
   const [page, setPage] = useState<OpsPageModel | null>(null);
   const [reschedules, setReschedules] = useState<OpsFeedReschedule[]>([]);
-  const [chip, setChip] = useState<OpsFeedChip>('all');
+  const [chip, setChip] = useState('all');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [syncing, setSyncing] = useState(false);
@@ -62,15 +55,16 @@ export default function OpsUpdatesPage() {
     };
   }, [load]);
 
+  const giftRows = useMemo(() => page?.board.filter((row) => row.source === 'gift') || [], [page]);
+  const allDays = useMemo(() => {
+    if (!page) return [];
+    return buildOpsFeed({ giftRows, reschedules, today: page.today, chip: 'all' });
+  }, [page, giftRows, reschedules]);
+  const chips = useMemo(() => opsFeedTypeChips(allDays.flatMap((day) => day.rows)), [allDays]);
   const days = useMemo(() => {
     if (!page) return [];
-    return buildOpsFeed({
-      giftRows: page.board.filter((row) => row.source === 'gift'),
-      reschedules,
-      today: page.today,
-      chip,
-    });
-  }, [page, reschedules, chip]);
+    return buildOpsFeed({ giftRows, reschedules, today: page.today, chip });
+  }, [page, giftRows, reschedules, chip]);
 
   const anomalies = page?.anomalies || [];
   const configured = Boolean(page?.nestieeConfigured || page?.clickupConfigured);
@@ -117,8 +111,8 @@ export default function OpsUpdatesPage() {
         )}
       </div>
 
-      <div className="mb-4 flex flex-wrap gap-2" role="tablist" aria-label="全部｜網上｜回禮｜規則">
-        {CHIPS.map((item) => (
+      <div className="mb-4 flex flex-wrap gap-2" role="tablist" aria-label="更新類型">
+        {chips.map((item) => (
           <button
             key={item.id}
             type="button"
@@ -175,9 +169,9 @@ export default function OpsUpdatesPage() {
           <p className="px-4 py-6 text-sm text-gray-500 sm:px-5">這個範圍暫無更新。</p>
         ) : (
           <div>
-            <div className="hidden grid-cols-[4.5rem_5.5rem_11rem_1fr_5rem] gap-3 border-b border-gray-100 px-5 py-2 text-xs font-medium text-gray-400 sm:grid">
+            <div className="hidden grid-cols-[4.5rem_9.5rem_10.5rem_1fr_4.5rem] gap-3 border-b border-gray-100 px-5 py-2 text-xs font-medium text-gray-400 sm:grid">
               <span>時間</span>
-              <span>類別</span>
+              <span>類型</span>
               <span>單號／客人</span>
               <span>更新咗咩（前 → 後）</span>
               <span>ClickUp</span>
@@ -187,11 +181,22 @@ export default function OpsUpdatesPage() {
                 <div className="bg-gray-50 px-4 py-2 text-sm font-semibold text-gray-900 sm:px-5">{day.heading}</div>
                 {day.rows.map((row) => (
                   <article key={row.key} className="border-b border-gray-100 px-4 py-3 sm:px-5">
-                    <div className="text-sm sm:grid sm:grid-cols-[4.5rem_5.5rem_11rem_1fr_5rem] sm:items-start sm:gap-3">
+                    <div className="text-sm sm:grid sm:grid-cols-[4.5rem_9.5rem_10.5rem_1fr_4.5rem] sm:items-start sm:gap-3">
                       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 sm:contents">
                         <span className="text-gray-700">{row.time || '—'}</span>
-                        <span className={row.changed ? 'font-bold' : 'text-gray-800'} style={row.changed ? { color: '#c00' } : undefined}>
-                          {row.category}
+                        <span className="flex flex-wrap gap-1">
+                          {row.tags.map((label) => {
+                            const quiet = label === '新訂單' || label === '規則';
+                            return (
+                              <span
+                                key={label}
+                                className="inline-block rounded px-1.5 py-0.5 text-xs font-bold"
+                                style={quiet ? { background: '#f3f4f6', color: '#374151' } : { background: '#fff1f0', color: '#c00' }}
+                              >
+                                {label}
+                              </span>
+                            );
+                          })}
                         </span>
                         <span className="font-medium text-gray-900">{row.orderLabel}</span>
                       </div>
@@ -202,9 +207,6 @@ export default function OpsUpdatesPage() {
                             <span className="text-gray-800">{row.plain}</span>
                           ) : (
                             <>
-                              {row.changed && row.tag !== '改期' && (
-                                <span className="mr-2 font-bold" style={{ color: '#c00' }}>{row.tag}</span>
-                              )}
                               <span className="text-gray-400">{row.before || '—'}</span>
                               <span className="mx-1 text-gray-400">→</span>
                               <span className="font-bold" style={{ color: '#c00' }}>{row.after || '—'}</span>

@@ -3,6 +3,7 @@ import {
   buildOpsPageModel,
   eventClockTime,
   parseGiftChange,
+  visibleUpdateTags,
   type OpsSourceOrder,
   type OpsStoredEvent,
 } from './ops-updates';
@@ -44,6 +45,42 @@ describe('Cindy wedding-gift backfill list', () => {
     expect(CINDY_GIFT_BACKFILL_ROWS.filter((row) => row.tag === '改數量')).toHaveLength(6);
     expect(CINDY_GIFT_BACKFILL_ROWS.filter((row) => row.tag === '改地址')).toHaveLength(4);
     expect(CINDY_GIFT_BACKFILL_ROWS.filter((row) => row.tag === '要改單')).toHaveLength(13);
+
+    expect(CINDY_GIFT_BACKFILL_ROWS.map((row) => visibleUpdateTags(row.tag, row.headline))).toEqual([
+      ['數量更新'],
+      ['送貨時間', '收件人'],
+      ['地址更新', '收件人'],
+      ['新訂單'],
+      ['新訂單'],
+      ['地址更新', '送貨時間', '收件人'],
+      ['地址更新', '收件人'],
+      ['地址更新'],
+      ['付款'],
+      ['新訂單'],
+      ['新訂單'],
+      ['付款'],
+      ['付款'],
+      ['送貨時間'],
+      ['數量更新'],
+      ['付款'],
+      ['數量更新'],
+      ['數量更新'],
+      ['新訂單'],
+      ['容量更新'],
+      ['付款'],
+      ['新訂單'],
+      ['數量更新', '口味更新'],
+      ['口味更新', '付款', '送貨時間', '收件人'],
+      ['口味更新'],
+      ['送貨時間', '收件人'],
+      ['數量更新'],
+      ['付款'],
+      ['數量更新', '口味更新'],
+    ]);
+    expect(CINDY_GIFT_BACKFILL_ROWS.every((row) => visibleUpdateTags(row.tag, row.headline).length > 0)).toBe(true);
+    expect(
+      CINDY_GIFT_BACKFILL_ROWS.some((row) => visibleUpdateTags(row.tag, row.headline).includes('要改單')),
+    ).toBe(false);
 
     const afternoon = CINDY_GIFT_BACKFILL_ROWS.find((row) => row.dedupeKey.endsWith(':afternoon-scan'));
     expect(afternoon).toMatchObject({

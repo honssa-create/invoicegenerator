@@ -6,6 +6,8 @@ import {
   buildOpsPageModel,
   buildWeddingGiftUpdateEvents,
   eventClockTime,
+  opsFeedTypeChips,
+  visibleUpdateTags,
   extractWooWaybill,
   filterBoardRows,
   formatCalendarDayLabel,
@@ -184,6 +186,19 @@ describe('wedding gift updates', () => {
     expect(events.map((event) => event.tag)).toEqual(['改數量', '改地址']);
     expect(events[0].headline).toBe('桂花 50→70樽');
     expect(events[1].headline).toContain('九龍尖沙咀廣東道1號');
+  });
+
+  it('emits delivery time and capacity when those ClickUp fields change', () => {
+    const events = buildWeddingGiftUpdateEvents({
+      inserted: false,
+      previousFields: { receiving_time: '2-5pm', bottle_capacity: '25g' },
+      nextFields: { receiving_time: '12-5pm', bottle_capacity: '45g' },
+    });
+    expect(events.map((event) => event.tag)).toEqual(['送貨時間', '容量更新']);
+    expect(events[0].headline).toBe('送貨時間 2-5pm→12-5pm');
+    expect(events[1].headline).toBe('容量 25g→45g');
+    expect(visibleUpdateTags(events[0].tag, events[0].headline)).toEqual(['送貨時間']);
+    expect(visibleUpdateTags(events[1].tag, events[1].headline)).toEqual(['容量更新']);
   });
 
   it('emits nothing when quantity and address are unchanged', () => {
@@ -582,7 +597,25 @@ describe('ops update feed', () => {
     expect(woo?.time).toBe('11:38');
     expect(days[1].rows[0].before).toBe('桂花 20');
     expect(days[1].rows[0].after).toBe('30樽');
+    expect(days[1].rows[0].tags).toEqual(['數量更新']);
+    expect(todayRows.find((row) => row.key === 'addr')?.tags).toEqual(['地址更新']);
+    expect(todayRows.find((row) => row.key === 'new')?.tags).toEqual(['新訂單']);
+    expect(woo?.tags).toEqual(['改期']);
     expect(days.some((day) => day.rows.some((row) => row.sample))).toBe(false);
+  });
+
+  it('filters the feed to one update type and keeps a button for each named type', () => {
+    const days = buildOpsFeed({ giftRows: gift, reschedules: [], today: '2026-12-04', chip: 'all' });
+    const chips = opsFeedTypeChips(days.flatMap((day) => day.rows));
+    expect(chips.map((chip) => chip.label)).toEqual(['全部', '新訂單', '地址更新', '數量更新', '口味更新', '規則']);
+    const qtyOnly = buildOpsFeed({ giftRows: gift, reschedules: [], today: '2026-12-04', chip: '數量更新' });
+    expect(qtyOnly.flatMap((day) => day.rows).map((row) => row.key)).toEqual(['qty']);
+    const flavourOnly = buildOpsFeed({ giftRows: gift, reschedules: [], today: '2026-12-04', chip: '口味更新' });
+    expect(flavourOnly).toEqual([]);
+    const plain = visibleUpdateTags('要改單', '味道確認桂花×70／紅棗×30；數量仍 100');
+    expect(plain).toEqual(['口味更新']);
+    const paid = visibleUpdateTags('要改單', '已記 Full Paid $6,220.50');
+    expect(paid).toEqual(['付款']);
   });
 
   it('shows the labeled rule sample only on the 規則 chip', () => {

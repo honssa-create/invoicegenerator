@@ -269,7 +269,7 @@ function normAddress(value: string): string {
 }
 
 export interface GiftUpdateDraft {
-  tag: '新訂單' | '改數量' | '改地址';
+  tag: '新訂單' | '改數量' | '改地址' | '送貨時間' | '容量更新';
   headline: string;
   /** Stable per order + resulting value, so a repeat sync does not insert again. */
   signature: string;
@@ -306,7 +306,31 @@ export function buildWeddingGiftUpdateEvents(input: {
     const headline = afterAddr ? `地址改為：${afterAddr}` : `地址已清除（原：${beforeAddr}）`;
     out.push({ tag: '改地址', headline, signature: afterAddr || 'cleared' });
   }
+  const beforeTime = canonText(prev.receiving_time);
+  const afterTime = canonText(next.receiving_time);
+  if (beforeTime !== afterTime && (beforeTime || afterTime)) {
+    const headline = beforeTime && afterTime
+      ? `送貨時間 ${beforeTime}→${afterTime}`
+      : afterTime
+        ? `送貨時間改為 ${afterTime}`
+        : `送貨時間已清除（原：${beforeTime}）`;
+    out.push({ tag: '送貨時間', headline, signature: afterTime || 'cleared' });
+  }
+  const beforeCap = canonText(prev.bottle_capacity);
+  const afterCap = canonText(next.bottle_capacity);
+  if (beforeCap !== afterCap && (beforeCap || afterCap)) {
+    const headline = beforeCap && afterCap
+      ? `容量 ${beforeCap}→${afterCap}`
+      : afterCap
+        ? `容量改為 ${afterCap}`
+        : `容量已清除（原：${beforeCap}）`;
+    out.push({ tag: '容量更新', headline, signature: `capacity:${afterCap || 'cleared'}` });
+  }
   return out;
+}
+
+function canonText(value: unknown): string {
+  return String(value ?? '').replace(/\s+/g, ' ').trim();
 }
 
 export type OpsBoardFilter = 'all' | 'gift' | 'woo';
@@ -408,7 +432,8 @@ export interface GiftUpdateDay {
   rows: OpsBoardRow[];
 }
 
-export type OpsFeedChip = 'all' | 'woo' | 'gift' | 'rule';
+/** Source chips, or a visible type label such as 數量更新. */
+export type OpsFeedChip = 'all' | 'woo' | 'gift' | 'rule' | (string & {});
 
 export interface OpsFeedReschedule {
   id: number;
@@ -424,8 +449,11 @@ export interface OpsFeedRow {
   date: string;
   time: string;
   category: 'WOO改期' | 'WEDDING' | '規則';
+  /** Primary visible type. Stored tags such as 改數量 stay in the database. */
   tag: string;
-  /** 改數量 / 改地址 stay red. New orders and the sample rule do not. */
+  /** Every label that should filter this row. A row is never empty. */
+  tags: string[];
+  /** Quantity and address stay red. New orders and the sample rule do not. */
   changed: boolean;
   orderLabel: string;
   before: string;
@@ -433,6 +461,94 @@ export interface OpsFeedRow {
   plain: string;
   sourceUrl: string;
   sample: boolean;
+}
+
+/** Vanessa's examples. These filter buttons stay even when the current feed has none. */
+export const OPS_FEED_NAMED_TYPES = ['新訂單', '地址更新', '數量更新', '口味更新'] as const;
+
+export const OPS_FEED_TYPE_ORDER = [
+  '新訂單',
+  '地址更新',
+  '數量更新',
+  '口味更新',
+  '容量更新',
+  '付款',
+  '送貨時間',
+  '收件人',
+  '改期',
+  '其他更新',
+  '規則',
+] as const;
+
+const NAMED_TYPE_SET = new Set<string>(OPS_FEED_NAMED_TYPES);
+
+function mentionsDeliveryChange(headline: string): boolean {
+  if (/送貨時間/.test(headline)) return true;
+  if (!/送貨日/.test(headline)) return false;
+  return !/送貨日(?:期)?(?:維持|仍|不變)/.test(headline);
+}
+
+/** Extra kinds read from a headline. Stored 要改單 rows use this so nothing is rewritten. */
+function kindsInHeadline(headline: string): string[] {
+  const text = headline;
+  const kinds: string[] = [];
+  if (/Full Paid|尾數|付款圖|付款|支付半數|未比尾數/i.test(text)) kinds.push('付款');
+  if (mentionsDeliveryChange(text)) kinds.push('送貨時間');
+  if (/收件人|收件聯絡|加收件人/.test(text)) kinds.push('收件人');
+  if (/upgrade/i.test(text) || /容量/.test(text)) kinds.push('容量更新');
+  if (/味道確認|口味|星空/.test(text)) kinds.push('口味更新');
+  const quantityMove = /加單|減單|→\s*\d+\s*樽|加\d+\s*盒/.test(text);
+  const quantityAlreadyTold = /已於.+報過|今次只係尾數|合共仍|數量仍/.test(text);
+  if (quantityMove && !quantityAlreadyTold && !/upgrade/i.test(text)) kinds.push('數量更新');
+  return kinds;
+}
+
+function orderVisibleTags(tags: string[]): string[] {
+  const unique = Array.from(new Set(tags));
+  const known = OPS_FEED_TYPE_ORDER.filter((label) => unique.includes(label));
+  const rest = unique.filter((label) => !OPS_FEED_TYPE_ORDER.includes(label as (typeof OPS_FEED_TYPE_ORDER)[number]));
+  return [...known, ...rest];
+}
+
+/**
+ * Visible type labels for one feed row. Stored 改數量 / 改地址 stay in the database
+ * and display as 數量更新 / 地址更新. Headline text fills in 要改單.
+ */
+export function visibleUpdateTags(storedTag: string, headline: string): string[] {
+  const tag = String(storedTag || '').trim();
+  const base: string[] = [];
+  if (tag === '新訂單') base.push('新訂單');
+  else if (tag === '改數量') base.push('數量更新');
+  else if (tag === '改地址') base.push('地址更新');
+  else if (tag === '改期' || tag === '寄出日更新') base.push('改期');
+  else if (
+    tag === '送貨時間' ||
+    tag === '容量更新' ||
+    tag === '口味更新' ||
+    tag === '付款' ||
+    tag === '收件人' ||
+    tag === '規則' ||
+    tag === '其他更新'
+  ) {
+    base.push(tag);
+  }
+  const extra = tag === '新訂單' ? [] : kindsInHeadline(headline);
+  const merged = orderVisibleTags([...base, ...extra]);
+  if (merged.length) return merged;
+  return ['其他更新'];
+}
+
+/** Filter buttons: all updates, Vanessa's four types, then any other type present in the rows. */
+export function opsFeedTypeChips(rows: { tags?: string[] }[]): { id: string; label: string }[] {
+  const present = new Set(rows.flatMap((row) => row.tags || []));
+  const labels = OPS_FEED_TYPE_ORDER.filter(
+    (label) => label !== '規則' && (NAMED_TYPE_SET.has(label) || present.has(label)),
+  );
+  return [
+    { id: 'all', label: '全部' },
+    ...labels.map((label) => ({ id: label, label })),
+    { id: 'rule', label: '規則' },
+  ];
 }
 
 export interface OpsFeedDay {
@@ -504,17 +620,24 @@ export function buildOpsFeed(input: {
   chip: OpsFeedChip;
 }): OpsFeedDay[] {
   const rows: OpsFeedRow[] = [];
-  if (input.chip === 'all' || input.chip === 'gift') {
+  const typeChip = input.chip !== 'all' && input.chip !== 'woo' && input.chip !== 'gift' && input.chip !== 'rule';
+  if (input.chip === 'all' || input.chip === 'gift' || typeChip) {
     for (const row of input.giftRows) {
       if (row.source !== 'gift' || !row.date) continue;
-      const change = parseGiftChange(row.tag, row.headline);
+      const tags = visibleUpdateTags(row.tag, row.headline);
+      if (typeChip && !tags.includes(input.chip)) continue;
+      const change =
+        row.tag === '改數量' || row.tag === '改地址'
+          ? parseGiftChange(row.tag, row.headline)
+          : { before: '', after: '', plain: row.headline.trim() || '—' };
       rows.push({
         key: row.key,
         date: row.date,
         time: row.eventTime || '',
         category: 'WEDDING',
-        tag: row.tag,
-        changed: isGiftChangeTag(row.tag),
+        tag: tags[0],
+        tags,
+        changed: tags.some((label) => label === '數量更新' || label === '地址更新'),
         orderLabel: orderPersonLabel(row.orderNumber, row.name),
         before: change.before,
         after: change.after,
@@ -524,17 +647,20 @@ export function buildOpsFeed(input: {
       });
     }
   }
-  if (input.chip === 'all' || input.chip === 'woo') {
+  if (input.chip === 'all' || input.chip === 'woo' || typeChip) {
     for (const row of input.reschedules) {
       const created = String(row.createdAt || '');
       const date = normalizeIsoDate(created) || normalizeIsoDate(row.toDate);
       if (!date) continue;
+      const tags = visibleUpdateTags('改期', '');
+      if (typeChip && !tags.includes(input.chip)) continue;
       rows.push({
         key: `reschedule-${row.id}`,
         date,
         time: eventClockTime(created),
         category: 'WOO改期',
-        tag: '改期',
+        tag: tags[0],
+        tags,
         changed: true,
         orderLabel: orderPersonLabel(row.orderNumber, row.customerName),
         before: row.fromDate ? formatSlashDate(row.fromDate) : '',
@@ -552,6 +678,7 @@ export function buildOpsFeed(input: {
       time: '',
       category: '規則',
       tag: '規則',
+      tags: ['規則'],
       changed: false,
       orderLabel: '—',
       before: '',

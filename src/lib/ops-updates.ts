@@ -333,10 +333,15 @@ function normAddress(value: string): string {
 }
 
 export interface GiftUpdateDraft {
-  tag: '新訂單' | '改數量' | '改地址';
+  tag: '新訂單' | '改數量' | '改地址' | '地址更新';
   headline: string;
   /** Stable per order + resulting value, so a repeat sync does not insert again. */
   signature: string;
+  /**
+   * Conflict key tag. Address events keep `改地址` so a repeat sync of an
+   * address already stored under that tag does not insert a second row.
+   */
+  dedupeTag?: string;
 }
 
 export function buildWeddingGiftUpdateEvents(input: {
@@ -369,11 +374,20 @@ export function buildWeddingGiftUpdateEvents(input: {
     const shownBefore = trimAddressDetail(beforeAddr);
     const shownAfter = trimAddressDetail(afterAddr);
     if (shownBefore !== shownAfter) {
-      const headline = shownAfter
-        ? `地址改為：${shownAfter}`
-        : `地址已清除（原：${shownBefore || beforeAddr}）`;
-      // Signature stays the full stored address so a repeat sync does not insert again.
-      out.push({ tag: '改地址', headline, signature: afterAddr || 'cleared' });
+      // A blank previous street is a first fill. A different previous street is 改地址.
+      // Historical rows only stored `地址改為：` plus the new text, so they cannot be reclassified.
+      const firstFill = !shownBefore && Boolean(shownAfter);
+      const headline = !shownAfter
+        ? `改地址：${shownBefore || beforeAddr} → 已清除`
+        : firstFill
+          ? `地址更新：${shownAfter}`
+          : `改地址：${shownBefore} → ${shownAfter}`;
+      out.push({
+        tag: firstFill ? '地址更新' : '改地址',
+        headline,
+        signature: afterAddr || 'cleared',
+        dedupeTag: '改地址',
+      });
     }
   }
   return out;
@@ -522,11 +536,15 @@ export const OPS_UPDATE_TAG_COLOR: Record<string, string> = {
   新訂單: '#2E7D32',
   加單: '#c00',
   改地址: '#1565C0',
+  /** First time an address is filled in. Indigo, not the 改地址 blue. */
+  地址更新: '#283593',
   改期: '#0F766E',
   要改單: '#6D4C41',
   改數量: '#AD1457',
   /** Flavor confirmation. Purple, clear of green / red / blue / teal / brown / magenta. */
   味道確認: '#5E35B1',
+  /** Payment recorded into the accounts. Orange, clear of red, amber, and brown. */
+  入帳: '#EF6C00',
   規則: '#B45309',
 };
 
@@ -659,12 +677,37 @@ function findQtyArrows(headline: string): QtyArrow[] {
   return hits;
 }
 
+const QTY_FLAVORS = ['冰糖', '桂花', '紅棗'] as const;
+
+/**
+ * Order total from a headline that lists every flavor, including explicit 0→0.
+ * A line that omits a flavor cannot be summed — those bottles were not stored.
+ */
+function completeFlavorTotals(
+  arrows: QtyArrow[],
+  expectedDelta?: number,
+): { before: string; after: string } | null {
+  const flavored = arrows.filter((hit) => hit.flavor);
+  if (flavored.length !== QTY_FLAVORS.length) return null;
+  const names = flavored.map((hit) => hit.flavor);
+  if (!QTY_FLAVORS.every((name) => names.indexOf(name) >= 0)) return null;
+  const before = flavored.reduce((sum, hit) => sum + hit.before, 0);
+  const after = flavored.reduce((sum, hit) => sum + hit.after, 0);
+  if (expectedDelta !== undefined && Math.abs(after - before - expectedDelta) > 1e-6) return null;
+  return { before: formatBottleCount(before), after: formatBottleCount(after) };
+}
+
+function appendOrderTotal(line: string, totals: { before: string; after: string } | null): string {
+  if (!totals || /（\d+(?:\.\d+)?→\d+(?:\.\d+)?）/.test(line)) return line;
+  return `${line}（${totals.before}→${totals.after}）`;
+}
+
 /**
  * Turn a stored 改數量 headline into one colleague-facing line.
- * Order totals are used only when the headline already has them, or when an
- * unscoped N→M delta matches the stated 加單 / 減單 count. A flavor-only line
- * such as `桂花 50→70樽` does not invent （50→70） as the order total — unchanged
- * bottles were never stored on older rows.
+ * Order totals are used when the headline already has them, when an unscoped
+ * N→M matches the stated 加單 / 減單 count, or when every flavor arrow is present
+ * so the three counts can be summed. A partial line such as `桂花 50→70樽` does
+ * not invent （50→70） as the order total.
  */
 export function presentQuantityChange(headline: string): QuantityChangeView {
   const text = headline.trim();
@@ -711,29 +754,42 @@ export function presentQuantityChange(headline: string): QuantityChangeView {
       };
     }
     const note = tidyQtyRemainder(text.slice(stated.index + stated[0].length));
+    const base = note ? `${head}、${note}` : head;
+    const totals = completeFlavorTotals(arrows, expectedDelta);
     return {
       tag: verb === '加單' ? '加單' : '改數量',
-      text: note ? `${head}、${note}` : head,
+      text: appendOrderTotal(base, totals),
       emphasize: true,
-      hasOrderTotal: false,
+      hasOrderTotal: Boolean(totals),
     };
   }
 
   if (arrows.length && arrows.every((hit) => hit.flavor)) {
     const delta = arrows.reduce((sum, hit) => sum + (hit.after - hit.before), 0);
     const bits = arrows.map((hit) => `${hit.flavor} ${hit.beforeText}→${hit.afterText}`).join('、');
+    const totals = completeFlavorTotals(arrows, delta);
     if (delta > 0) {
-      return { tag: '加單', text: `加單 ${formatBottleCount(delta)}樽、${bits}`, emphasize: true, hasOrderTotal: false };
+      return {
+        tag: '加單',
+        text: appendOrderTotal(`加單 ${formatBottleCount(delta)}樽、${bits}`, totals),
+        emphasize: true,
+        hasOrderTotal: Boolean(totals),
+      };
     }
     if (delta < 0) {
       return {
         tag: '改數量',
-        text: `減單 ${formatBottleCount(Math.abs(delta))}樽、${bits}`,
+        text: appendOrderTotal(`減單 ${formatBottleCount(Math.abs(delta))}樽、${bits}`, totals),
         emphasize: true,
-        hasOrderTotal: false,
+        hasOrderTotal: Boolean(totals),
       };
     }
-    return { tag: '改數量', text: `改數量 ${bits}`, emphasize: true, hasOrderTotal: false };
+    return {
+      tag: '改數量',
+      text: appendOrderTotal(`改數量 ${bits}`, totals),
+      emphasize: true,
+      hasOrderTotal: Boolean(totals),
+    };
   }
 
   return { tag: '改數量', text, emphasize: true, hasOrderTotal: false };
@@ -835,18 +891,82 @@ export function trimAddressDetail(text: string): string {
   return parts.join('；');
 }
 
-/** Display line for a stored 改地址 headline. Full confirmation blobs stay in the database. */
-export function presentAddressUpdate(headline: string): string {
-  const change = parseGiftChange('改地址', headline);
-  if (change.after === '已清除') {
-    const before = trimAddressDetail(change.before);
-    return before ? `改地址 ${before} → 已清除` : '改地址 已清除';
+export interface AddressUpdateView {
+  /** 改地址 when a previous street changed. 地址更新 when the street is filled in for the first time. */
+  tag: '改地址' | '地址更新';
+  text: string;
+}
+
+function addressSides(body: string): { before: string; after: string } | null {
+  const arrow = body.indexOf(' → ');
+  if (arrow < 0) return null;
+  return { before: body.slice(0, arrow).trim(), after: body.slice(arrow + ' → '.length).trim() };
+}
+
+/**
+ * 改地址 needs an old street. 地址更新 is only the new street.
+ * A historical `地址改為：…` headline has no old street, so it stays 改地址 and does not invent one.
+ */
+export function classifyAddressUpdate(headline: string): AddressUpdateView {
+  const raw = headline.trim();
+  const cleared = /^地址已清除（原：(.+)）$/.exec(raw);
+  if (cleared) {
+    const before = trimAddressDetail(cleared[1]);
+    return { tag: '改地址', text: before ? `改地址 ${before} → 已清除` : '改地址 已清除' };
   }
-  const after = trimAddressDetail(change.after || '');
-  const before = trimAddressDetail(change.before);
-  if (before && after && before !== after) return `改地址 ${before} → ${after}`;
-  if (after) return `改地址 ${after}`;
-  return '改地址';
+  const firstFill = /^地址更新[:：]\s*(.*)$/.exec(raw);
+  if (firstFill) {
+    const after = trimAddressDetail(firstFill[1]);
+    return { tag: '地址更新', text: after ? `地址更新 ${after}` : '地址更新' };
+  }
+  const changed = /^改地址[:：]\s*(.*)$/.exec(raw);
+  const sides = changed ? addressSides(changed[1]) : null;
+  if (sides) {
+    const before = trimAddressDetail(sides.before);
+    const after = sides.after === '已清除' ? '已清除' : trimAddressDetail(sides.after);
+    if (before && after && before !== after) return { tag: '改地址', text: `改地址 ${before} → ${after}` };
+    if (after && after !== '已清除') return { tag: '地址更新', text: `地址更新 ${after}` };
+    if (before && after === '已清除') return { tag: '改地址', text: `改地址 ${before} → 已清除` };
+  }
+  const legacy = parseGiftChange('改地址', raw);
+  if (legacy.after === '已清除') {
+    const before = trimAddressDetail(legacy.before);
+    return { tag: '改地址', text: before ? `改地址 ${before} → 已清除` : '改地址 已清除' };
+  }
+  const after = trimAddressDetail(legacy.after || '');
+  const before = trimAddressDetail(legacy.before);
+  if (before && after && before !== after) return { tag: '改地址', text: `改地址 ${before} → ${after}` };
+  if (after) return { tag: '改地址', text: `改地址 ${after}` };
+  return { tag: '改地址', text: '改地址' };
+}
+
+/** Display line for a stored address headline. Full confirmation blobs stay in the database. */
+export function presentAddressUpdate(headline: string): string {
+  return classifyAddressUpdate(headline).text;
+}
+
+/** A payment recorded into the accounts. "Not yet paid" notes stay 要改單. */
+function isRecordedPayment(part: string): boolean {
+  const text = part.trim();
+  if (!text) return false;
+  if (/未比|未付|尚未|未入帳|仍未付/.test(text)) return false;
+  if (/Full\s*Paid|已記|付款圖|入帳|已付/.test(text)) return true;
+  if (/加單尾數|尾數／|第二次付款/.test(text)) return true;
+  if (/只係尾數|已於.{0,40}報過/.test(text)) return true;
+  return false;
+}
+
+function splitPaymentAndChange(text: string): GiftUpdateLine[] {
+  const parts = text.split(/[；;]/).map((part) => part.trim()).filter(Boolean);
+  const buckets: { tag: '入帳' | '要改單'; parts: string[] }[] = [];
+  for (const part of parts) {
+    if (UNCHANGED_ADDRESS_CLAUSE.test(part)) continue;
+    const tag = isRecordedPayment(part) ? '入帳' : '要改單';
+    const last = buckets[buckets.length - 1];
+    if (last && last.tag === tag) last.parts.push(part);
+    else buckets.push({ tag, parts: [part] });
+  }
+  return buckets.map((bucket) => ({ tag: bucket.tag, text: bucket.parts.join('；'), emphasize: false }));
 }
 
 interface FlavorSplit {
@@ -900,16 +1020,36 @@ function presentFlavorAware(tag: string, text: string, emphasize: boolean): Gift
   return lines;
 }
 
+function presentChangeRequest(headline: string): GiftUpdateLine[] {
+  const split = splitFlavorConfirmation(headline.trim() || '要改單');
+  const lines: GiftUpdateLine[] = [];
+  const confirm = split.confirmation
+    ? { tag: '味道確認', text: split.confirmation, emphasize: false }
+    : null;
+  const rest = splitPaymentAndChange(dropUnchangedClauses(split.rest));
+  if (split.confirmationLeads && confirm) lines.push(confirm);
+  lines.push(...rest);
+  if (!split.confirmationLeads && confirm) lines.push(confirm);
+  if (!lines.length) lines.push({ tag: '要改單', text: headline.trim() || '要改單', emphasize: false });
+  return lines;
+}
+
 function presentStoredGiftUpdate(tag: string, headline: string): GiftUpdateLine[] {
   if (tag === '改數量') {
     const view = presentQuantityChange(headline);
     return presentFlavorAware(view.tag, view.text, view.emphasize);
   }
-  if (tag === '改地址') {
-    return presentFlavorAware('改地址', presentAddressUpdate(headline), false);
+  if (tag === '改地址' || tag === '地址更新') {
+    const view = classifyAddressUpdate(headline);
+    const addressTag = tag === '地址更新' ? '地址更新' : view.tag;
+    const text =
+      addressTag === '地址更新' && view.tag !== '地址更新'
+        ? `地址更新 ${view.text.replace(/^改地址\s*/, '')}`
+        : view.text;
+    return presentFlavorAware(addressTag, text, false);
   }
   if (tag === '新訂單') return [{ tag: '新訂單', text: headline.trim() || '新回禮訂單', emphasize: false }];
-  if (tag === '要改單') return presentFlavorAware('要改單', headline.trim() || '要改單', false);
+  if (tag === '要改單') return presentChangeRequest(headline);
   const label = tag.trim() || '更新';
   return presentFlavorAware(label, headline.trim() || label, false);
 }

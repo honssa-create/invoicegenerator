@@ -86,7 +86,7 @@ export async function recordClickUpOpsUpdate(
       eventDate,
       draft.headline,
       sourceUrl,
-      `${input.orderId}:${draft.tag}:${draft.signature}`,
+      `${input.orderId}:${draft.dedupeTag || draft.tag}:${draft.signature}`,
     );
   }
 }

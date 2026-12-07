@@ -556,6 +556,97 @@ export function opsUpdateTagStyle(tag: string): { color: string; backgroundColor
   return { color, backgroundColor: hexToRgba(color, 0.12) };
 }
 
+/** Chip order on the filter bar. Only tags that appear in the loaded feed are shown. */
+export const OPS_FEED_TAG_ORDER = [
+  '新訂單',
+  '加單',
+  '改地址',
+  '地址更新',
+  '改期',
+  '要改單',
+  '改數量',
+  '味道確認',
+  '入帳',
+  '規則',
+] as const;
+
+export interface OpsTagFilterChip {
+  tag: string;
+  count: number;
+}
+
+function feedRows(days: OpsFeedDay[]): OpsFeedRow[] {
+  const rows: OpsFeedRow[] = [];
+  for (const day of days) rows.push(...day.rows);
+  return rows;
+}
+
+/** Row counts for 全部 plus each tag that appears. A grouped row counts once per tag it carries. */
+export function opsFeedTagChips(days: OpsFeedDay[]): OpsTagFilterChip[] {
+  const rows = feedRows(days);
+  const counts = new Map<string, number>();
+  for (const row of rows) {
+    const seen = new Set<string>();
+    for (const tag of row.tags) {
+      if (!tag || seen.has(tag)) continue;
+      seen.add(tag);
+      counts.set(tag, (counts.get(tag) || 0) + 1);
+    }
+  }
+  const chips: OpsTagFilterChip[] = [{ tag: '全部', count: rows.length }];
+  const known = new Set<string>(OPS_FEED_TAG_ORDER);
+  for (const tag of OPS_FEED_TAG_ORDER) {
+    const count = counts.get(tag);
+    if (count) chips.push({ tag, count });
+  }
+  const extra = Array.from(counts.keys())
+    .filter((tag) => !known.has(tag))
+    .sort();
+  for (const tag of extra) chips.push({ tag, count: counts.get(tag) || 0 });
+  return chips;
+}
+
+/** Empty selection, or 全部, shows every row. Otherwise a row matches if it has any selected tag. */
+export function filterOpsFeedByTags(days: OpsFeedDay[], selected: string[]): OpsFeedDay[] {
+  const tags = selected.map((tag) => tag.trim()).filter((tag) => tag && tag !== '全部' && tag !== 'all');
+  if (!tags.length) return days;
+  const want = new Set(tags);
+  const filtered: OpsFeedDay[] = [];
+  for (const day of days) {
+    const rows = day.rows.filter((row) => row.tags.some((tag) => want.has(tag)));
+    if (rows.length) filtered.push({ ...day, rows });
+  }
+  return filtered;
+}
+
+/** Click 全部 to clear. Click a tag to add or remove it. An empty result means 全部. */
+export function toggleOpsTagFilter(selected: string[], tag: string): string[] {
+  const name = tag.trim();
+  if (!name || name === '全部' || name === 'all') return [];
+  if (selected.includes(name)) return selected.filter((item) => item !== name);
+  return [...selected, name];
+}
+
+/** `tags` query. Blank, `all`, or `全部` means every row. */
+export function parseOpsTagFilter(raw: string | null | undefined): string[] {
+  const text = String(raw || '').trim();
+  if (!text || text === 'all' || text === '全部') return [];
+  const seen = new Set<string>();
+  const tags: string[] = [];
+  for (const part of text.split(',')) {
+    const tag = part.trim();
+    if (!tag || tag === '全部' || tag === 'all' || seen.has(tag)) continue;
+    seen.add(tag);
+    tags.push(tag);
+  }
+  return tags;
+}
+
+export function formatOpsTagQuery(selected: string[]): string {
+  const tags = parseOpsTagFilter(selected.join(','));
+  return tags.join(',');
+}
+
 function hexToRgba(hex: string, alpha: number): string {
   const raw = hex.replace('#', '').trim();
   const full = raw.length === 3 ? raw.split('').map((ch) => ch + ch).join('') : raw;

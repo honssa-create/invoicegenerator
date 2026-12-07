@@ -3,6 +3,11 @@ import { sectionForApiPath, sectionForPagePath } from './permissions';
 import {
   OPS_TARGET_SHIP_OFFSET_DAYS,
   buildOpsFeed,
+  filterOpsFeedByTags,
+  formatOpsTagQuery,
+  opsFeedTagChips,
+  parseOpsTagFilter,
+  toggleOpsTagFilter,
   buildOpsPageModel,
   buildWeddingGiftUpdateEvents,
   formatGiftQuantityHeadline,
@@ -1083,6 +1088,84 @@ describe('入帳 tag', () => {
     expect(text('Mary')?.tags).toEqual(['入帳']);
     expect(text('Mary')?.lines[0].text).toContain('加單尾數 $2,440');
     expect(text('Mary')?.lines[0].text).toContain('只係尾數');
+  });
+});
+
+describe('ops tag filter', () => {
+  const gift = (partial: Partial<OpsBoardRow> & Pick<OpsBoardRow, 'key' | 'tag' | 'headline' | 'orderNumber'>): OpsBoardRow => ({
+    source: 'gift',
+    orderId: partial.key.length,
+    name: partial.orderNumber,
+    date: '2026-12-07',
+    sourceUrl: '',
+    localUrl: '',
+    tone: 'plain',
+    ...partial,
+  });
+
+  const days = buildOpsFeed({
+    giftRows: [
+      gift({ key: 'new', tag: '新訂單', headline: '新回禮訂單', orderNumber: 'A', eventTime: '09:00' }),
+      gift({
+        key: 'pay',
+        tag: '要改單',
+        headline: '已記 Full Paid $100',
+        orderNumber: 'B',
+        orderId: 2,
+        name: 'Paid Guest',
+        eventTime: '11:00',
+      }),
+      gift({
+        key: 'qty',
+        tag: '改數量',
+        headline: '加單 20樽（100→120）',
+        orderNumber: 'B',
+        orderId: 2,
+        name: 'Paid Guest',
+        eventTime: '10:00',
+      }),
+    ],
+    reschedules: [
+      {
+        id: 1,
+        orderNumber: 'C',
+        customerName: 'Woo',
+        fromDate: '2026-12-08',
+        toDate: '2026-12-09',
+        createdAt: '2026-12-07 12:00:00',
+      },
+    ],
+    today: '2026-12-07',
+    chip: 'all',
+  });
+
+  it('counts grouped rows and hides tags that are not in the feed', () => {
+    const chips = opsFeedTagChips(days);
+    expect(chips.find((chip) => chip.tag === '全部')?.count).toBe(3);
+    expect(chips.find((chip) => chip.tag === '新訂單')?.count).toBe(1);
+    expect(chips.find((chip) => chip.tag === '加單')?.count).toBe(1);
+    expect(chips.find((chip) => chip.tag === '入帳')?.count).toBe(1);
+    expect(chips.find((chip) => chip.tag === '改期')?.count).toBe(1);
+    expect(chips.some((chip) => chip.tag === '改地址')).toBe(false);
+    expect(chips.some((chip) => chip.tag === '規則')).toBe(false);
+    const grouped = days[0].rows.find((row) => row.orderLabel.includes('Paid Guest'));
+    expect(grouped?.tags).toEqual(['加單', '入帳']);
+  });
+
+  it('shows every row for 全部, and rows that match any selected tag', () => {
+    expect(filterOpsFeedByTags(days, []).flatMap((day) => day.rows)).toHaveLength(3);
+    expect(filterOpsFeedByTags(days, ['全部']).flatMap((day) => day.rows)).toHaveLength(3);
+    const both = filterOpsFeedByTags(days, ['加單', '改期']).flatMap((day) => day.rows);
+    expect(both.map((row) => row.orderLabel).sort()).toEqual(['#B Paid Guest', '#C Woo']);
+    expect(filterOpsFeedByTags(days, ['新訂單']).flatMap((day) => day.rows)).toHaveLength(1);
+    expect(toggleOpsTagFilter([], '加單')).toEqual(['加單']);
+    expect(toggleOpsTagFilter(['加單'], '入帳')).toEqual(['加單', '入帳']);
+    expect(toggleOpsTagFilter(['加單', '入帳'], '加單')).toEqual(['入帳']);
+    expect(toggleOpsTagFilter(['加單', '入帳'], '全部')).toEqual([]);
+    expect(parseOpsTagFilter('加單,入帳')).toEqual(['加單', '入帳']);
+    expect(parseOpsTagFilter('全部')).toEqual([]);
+    expect(formatOpsTagQuery(['加單', '入帳'])).toBe('加單,入帳');
+    expect(formatOpsTagQuery([])).toBe('');
   });
 });
 

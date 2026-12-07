@@ -3,28 +3,26 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import AppLayout from '@/components/AppLayout';
+import OpsTagFilter from '@/components/OpsTagFilter';
 import OpsUpdateFeed from '@/components/OpsUpdateFeed';
 import { useAuth } from '@/components/AuthProvider';
 import {
   buildOpsFeed,
-  type OpsFeedChip,
+  filterOpsFeedByTags,
+  formatOpsTagQuery,
+  opsFeedTagChips,
+  parseOpsTagFilter,
+  toggleOpsTagFilter,
   type OpsFeedReschedule,
   type OpsPageModel,
 } from '@/lib/ops-updates';
-
-const CHIPS: { id: OpsFeedChip; label: string }[] = [
-  { id: 'all', label: '全部' },
-  { id: 'woo', label: '網上' },
-  { id: 'gift', label: '回禮' },
-  { id: 'rule', label: '規則' },
-];
 
 export default function OpsUpdatesPage() {
   const { isSectionReadOnly } = useAuth();
   const readOnly = isSectionReadOnly('orders');
   const [page, setPage] = useState<OpsPageModel | null>(null);
   const [reschedules, setReschedules] = useState<OpsFeedReschedule[]>([]);
-  const [chip, setChip] = useState<OpsFeedChip>('all');
+  const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [syncing, setSyncing] = useState(false);
@@ -54,15 +52,34 @@ export default function OpsUpdatesPage() {
     };
   }, [load]);
 
-  const days = useMemo(() => {
+  useEffect(() => {
+    const query = new URLSearchParams(window.location.search).get('tags');
+    setSelectedTags(parseOpsTagFilter(query));
+  }, []);
+
+  const loadedDays = useMemo(() => {
     if (!page) return [];
     return buildOpsFeed({
       giftRows: page.board.filter((row) => row.source === 'gift'),
       reschedules,
       today: page.today,
-      chip,
+      chip: 'all',
     });
-  }, [page, reschedules, chip]);
+  }, [page, reschedules]);
+
+  const tagChips = useMemo(() => opsFeedTagChips(loadedDays), [loadedDays]);
+  const days = useMemo(() => filterOpsFeedByTags(loadedDays, selectedTags), [loadedDays, selectedTags]);
+
+  function toggleTag(tag: string) {
+    const next = toggleOpsTagFilter(selectedTags, tag);
+    setSelectedTags(next);
+    const url = new URL(window.location.href);
+    const query = formatOpsTagQuery(next);
+    if (query) url.searchParams.set('tags', query);
+    else url.searchParams.delete('tags');
+    const nextUrl = `${url.pathname}${url.search}${url.hash}`;
+    window.history.replaceState(null, '', nextUrl);
+  }
 
   const anomalies = page?.anomalies || [];
   const configured = Boolean(page?.nestieeConfigured || page?.clickupConfigured);
@@ -109,22 +126,7 @@ export default function OpsUpdatesPage() {
         )}
       </div>
 
-      <div className="mb-4 flex flex-wrap gap-2" role="tablist" aria-label="全部｜網上｜回禮｜規則">
-        {CHIPS.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            role="tab"
-            aria-selected={chip === item.id}
-            onClick={() => setChip(item.id)}
-            className={`rounded-full border px-3 py-1 text-sm ${
-              chip === item.id ? 'border-gray-900 bg-gray-900 text-white' : 'border-gray-300 bg-white text-gray-700'
-            }`}
-          >
-            {item.label}
-          </button>
-        ))}
-      </div>
+      <OpsTagFilter chips={tagChips} selected={selectedTags} onToggle={toggleTag} />
 
       {error && (
         <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>
@@ -157,9 +159,6 @@ export default function OpsUpdatesPage() {
       <section className="rounded-xl border border-gray-200 bg-white shadow-sm">
         <div className="border-b border-gray-100 px-4 py-3 sm:px-5">
           <h2 className="text-base font-semibold text-gray-900">最新更新動態</h2>
-          {chip === 'rule' && (
-            <p className="mt-1 text-sm text-gray-500">尚未有已儲存的規則公告。下面這行是示例，不是真實公告。</p>
-          )}
         </div>
         {loading && !page ? (
           <p className="px-4 py-6 text-sm text-gray-500 sm:px-5">載入中…</p>

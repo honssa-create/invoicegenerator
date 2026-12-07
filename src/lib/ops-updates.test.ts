@@ -7,6 +7,7 @@ import {
   buildWeddingGiftUpdateEvents,
   formatGiftQuantityHeadline,
   opsUpdateTagStyle,
+  classifyAddressUpdate,
   presentAddressUpdate,
   presentQuantityChange,
   eventClockTime,
@@ -731,6 +732,15 @@ describe('quantity change presentation', () => {
       emphasize: true,
       hasOrderTotal: false,
     });
+    expect(presentQuantityChange('加單 80樽、冰糖 0→0、桂花 0→0、紅棗 0→80')).toEqual({
+      tag: '加單',
+      text: '加單 80樽、冰糖 0→0、桂花 0→0、紅棗 0→80（0→80）',
+      emphasize: true,
+      hasOrderTotal: true,
+    });
+    expect(presentQuantityChange('冰糖 100→100、桂花 100→140、紅棗 100→120').text).toBe(
+      '加單 60樽、冰糖 100→100、桂花 100→140、紅棗 100→120（300→360）',
+    );
     expect(presentQuantityChange('加單100樽 240→340樽')).toMatchObject({
       tag: '加單',
       text: '加單 100樽（240→340）',
@@ -764,7 +774,9 @@ describe('quantity change presentation', () => {
     expect(opsUpdateTagStyle('加單').color).toBe('#c00');
     expect(opsUpdateTagStyle('改地址').color).toBe('#1565C0');
     expect(opsUpdateTagStyle('味道確認').color).toBe('#5E35B1');
-    const colors = ['新訂單', '加單', '改地址', '改期', '要改單', '改數量', '味道確認'].map(
+    expect(opsUpdateTagStyle('地址更新').color).toBe('#283593');
+    expect(opsUpdateTagStyle('入帳').color).toBe('#EF6C00');
+    const colors = ['新訂單', '加單', '改地址', '地址更新', '改期', '要改單', '改數量', '味道確認', '入帳'].map(
       (tag) => opsUpdateTagStyle(tag).color,
     );
     expect(new Set(colors).size).toBe(colors.length);
@@ -822,8 +834,10 @@ describe('address-only updates and 味道確認', () => {
       nextAddress: ORDER_11986_ADDRESS,
     });
     expect(created.map((event) => event.tag)).toEqual(['改地址']);
-    expect(created[0].headline).toBe('地址改為：九龍塘根德道5號 My Garden');
+    expect(created[0].headline).toBe('改地址：舊址 → 九龍塘根德道5號 My Garden');
+    expect(created[0].dedupeTag).toBe('改地址');
     expect(created[0].signature).toContain('Confirmation');
+    expect(presentAddressUpdate(created[0].headline)).toBe('改地址 舊址 → 九龍塘根德道5號 My Garden');
 
     expect(
       buildWeddingGiftUpdateEvents({
@@ -904,14 +918,171 @@ describe('address-only updates and 味道確認', () => {
     expect(li?.lines.map((line) => line.text)).toEqual(['味道確認桂花×70／紅棗×30']);
 
     const wilson = days[0].rows.find((row) => row.orderLabel.includes('Wilson'));
-    expect(wilson?.tags).toEqual(['味道確認', '要改單']);
+    expect(wilson?.tags).toEqual(['味道確認', '入帳', '要改單']);
     expect(wilson?.lines.map((line) => line.text)).toEqual([
       '味道確認桂花×78／紅棗×78',
-      '已記尾數／Full Paid；加收件人 Bella Cheung；確認送貨日 1/1/2027（舊 note 12-31，未自動對齊）',
+      '已記尾數／Full Paid',
+      '加收件人 Bella Cheung；確認送貨日 1/1/2027（舊 note 12-31，未自動對齊）',
     ]);
 
     const addressOnly = presentAddressUpdate(`地址改為：${ORDER_11986_ADDRESS}`);
     expect(addressOnly).not.toContain('味道確認');
+  });
+});
+
+describe('改地址 versus 地址更新', () => {
+  it('labels a first fill 地址更新 and a later change 改地址 with old → new', () => {
+    const filled = buildWeddingGiftUpdateEvents({
+      inserted: false,
+      previousAddress: '   ',
+      nextAddress: '九龍塘根德道5號 My Garden',
+    });
+    expect(filled).toEqual([
+      {
+        tag: '地址更新',
+        headline: '地址更新：九龍塘根德道5號 My Garden',
+        signature: '九龍塘根德道5號 My Garden',
+        dedupeTag: '改地址',
+      },
+    ]);
+
+    const changed = buildWeddingGiftUpdateEvents({
+      inserted: false,
+      previousAddress: '九龍尖沙咀廣東道1號',
+      nextAddress: '九龍塘根德道5號 My Garden',
+    });
+    expect(changed[0].tag).toBe('改地址');
+    expect(changed[0].headline).toBe('改地址：九龍尖沙咀廣東道1號 → 九龍塘根德道5號 My Garden');
+
+    const days = buildOpsFeed({
+      giftRows: [
+        {
+          key: 'fill',
+          source: 'gift',
+          orderId: 1,
+          orderNumber: '11986',
+          name: 'Parco Chan & Charlene Chow',
+          date: '2026-12-07',
+          tag: '地址更新',
+          headline: filled[0].headline,
+          sourceUrl: '',
+          localUrl: '',
+          tone: 'plain',
+          eventTime: '13:01',
+        },
+        {
+          key: 'move',
+          source: 'gift',
+          orderId: 2,
+          orderNumber: 'W-20',
+          name: 'Lee',
+          date: '2026-12-07',
+          tag: '改地址',
+          headline: changed[0].headline,
+          sourceUrl: '',
+          localUrl: '',
+          tone: 'change',
+          eventTime: '14:00',
+        },
+      ],
+      reschedules: [],
+      today: '2026-12-07',
+      chip: 'gift',
+    });
+    const first = days[0].rows.find((row) => row.orderLabel.includes('Parco'));
+    const moved = days[0].rows.find((row) => row.orderLabel.includes('Lee'));
+    expect(first?.tags).toEqual(['地址更新']);
+    expect(first?.lines.map((line) => line.text)).toEqual(['地址更新 九龍塘根德道5號 My Garden']);
+    expect(moved?.tags).toEqual(['改地址']);
+    expect(moved?.lines.map((line) => line.text)).toEqual([
+      '改地址 九龍尖沙咀廣東道1號 → 九龍塘根德道5號 My Garden',
+    ]);
+  });
+
+  it('does not invent an old address for a historical 地址改為 headline', () => {
+    const view = classifyAddressUpdate('地址改為：九龍塘根德道5號 My Garden');
+    expect(view.tag).toBe('改地址');
+    expect(view.text).toBe('改地址 九龍塘根德道5號 My Garden');
+    expect(view.text).not.toContain('→');
+  });
+});
+
+describe('入帳 tag', () => {
+  function changeRow(partial: { key: string; orderNumber: string; name: string; headline: string; time: string }) {
+    return {
+      key: partial.key,
+      source: 'gift' as const,
+      orderId: partial.key.length,
+      orderNumber: partial.orderNumber,
+      name: partial.name,
+      date: '2026-12-04',
+      tag: '要改單',
+      headline: partial.headline,
+      sourceUrl: '',
+      localUrl: '',
+      tone: 'plain' as const,
+      eventTime: partial.time,
+    };
+  }
+
+  it('tags recorded payments as 入帳 and leaves unpaid or other requests as 要改單', () => {
+    const days = buildOpsFeed({
+      giftRows: [
+        changeRow({
+          key: 'paid',
+          orderNumber: '12390',
+          name: 'Rita Leung',
+          headline: '已記 Full Paid $6,220.50',
+          time: '09:00',
+        }),
+        changeRow({
+          key: 'balance',
+          orderNumber: '9178',
+          name: 'Edwin Lee',
+          headline: '尾數／第二次付款 $1,865；數量仍 96樽',
+          time: '10:00',
+        }),
+        changeRow({
+          key: 'slip',
+          orderNumber: '12391',
+          name: 'Ivy Lai',
+          headline: '付款圖「R7606289」；ClickUp Payment 欄仍空白',
+          time: '11:00',
+        }),
+        changeRow({
+          key: 'unpaid',
+          orderNumber: '10282',
+          name: '呂小姐',
+          headline: '未比尾數；會場只支付半數',
+          time: '12:00',
+        }),
+        changeRow({
+          key: 'addon',
+          orderNumber: '9831',
+          name: 'Mary Lam',
+          headline: '加單尾數 $2,440；加單 80樽（120→200）已於 11-13 報過，今次只係尾數',
+          time: '13:00',
+        }),
+      ],
+      reschedules: [],
+      today: '2026-12-04',
+      chip: 'gift',
+    });
+    const text = (name: string) => days[0].rows.find((row) => row.orderLabel.includes(name));
+    expect(text('Rita')?.tags).toEqual(['入帳']);
+    expect(text('Rita')?.lines.map((line) => line.text)).toEqual(['已記 Full Paid $6,220.50']);
+    expect(text('Edwin')?.tags).toEqual(['入帳']);
+    expect(text('Edwin')?.lines.map((line) => line.text)).toEqual(['尾數／第二次付款 $1,865']);
+    expect(text('Ivy')?.tags).toEqual(['入帳', '要改單']);
+    expect(text('Ivy')?.lines.map((line) => line.text)).toEqual([
+      '付款圖「R7606289」',
+      'ClickUp Payment 欄仍空白',
+    ]);
+    expect(text('呂小姐')?.tags).toEqual(['要改單']);
+    expect(text('呂小姐')?.lines.map((line) => line.text)).toEqual(['未比尾數；會場只支付半數']);
+    expect(text('Mary')?.tags).toEqual(['入帳']);
+    expect(text('Mary')?.lines[0].text).toContain('加單尾數 $2,440');
+    expect(text('Mary')?.lines[0].text).toContain('只係尾數');
   });
 });
 

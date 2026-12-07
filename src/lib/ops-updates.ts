@@ -366,8 +366,15 @@ export function buildWeddingGiftUpdateEvents(input: {
   const beforeAddr = normAddress(String(input.previousAddress || ''));
   const afterAddr = normAddress(String(input.nextAddress || ''));
   if (beforeAddr !== afterAddr) {
-    const headline = afterAddr ? `地址改為：${afterAddr}` : `地址已清除（原：${beforeAddr}）`;
-    out.push({ tag: '改地址', headline, signature: afterAddr || 'cleared' });
+    const shownBefore = trimAddressDetail(beforeAddr);
+    const shownAfter = trimAddressDetail(afterAddr);
+    if (shownBefore !== shownAfter) {
+      const headline = shownAfter
+        ? `地址改為：${shownAfter}`
+        : `地址已清除（原：${shownBefore || beforeAddr}）`;
+      // Signature stays the full stored address so a repeat sync does not insert again.
+      out.push({ tag: '改地址', headline, signature: afterAddr || 'cleared' });
+    }
   }
   return out;
 }
@@ -518,6 +525,8 @@ export const OPS_UPDATE_TAG_COLOR: Record<string, string> = {
   改期: '#0F766E',
   要改單: '#6D4C41',
   改數量: '#AD1457',
+  /** Flavor confirmation. Purple, clear of green / red / blue / teal / brown / magenta. */
+  味道確認: '#5E35B1',
   規則: '#B45309',
 };
 
@@ -730,21 +739,179 @@ export function presentQuantityChange(headline: string): QuantityChangeView {
   return { tag: '改數量', text, emphasize: true, hasOrderTotal: false };
 }
 
-function presentStoredGiftUpdate(tag: string, headline: string): { tag: string; text: string; emphasize: boolean } {
+const UNCHANGED_ADDRESS_CLAUSE = /(?:送貨日期維持|送貨日維持|日期維持|數量仍|維持不變)/;
+const CONFIRMATION_DUMP = /即食燕窩回禮|confirmation/i;
+
+interface GiftUpdateLine {
+  tag: string;
+  text: string;
+  emphasize: boolean;
+}
+
+function dedupeText(values: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const value of values) {
+    const key = value.replace(/\s+/g, ' ').trim().toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(value.replace(/\s+/g, ' ').trim());
+  }
+  return out;
+}
+
+function isStreetAddress(value: string): boolean {
+  const text = value.trim();
+  if (text.length < 2 || text.length > 120) return false;
+  if (/^(送貨|收件|電話|數量|包裝|味道|日期|總額)/.test(text)) return false;
+  if (/即食燕窩|confirmation|special|總額|\$\d/i.test(text)) return false;
+  return true;
+}
+
+/** Street values labeled 地址:. Skips 送貨地址 / 公司地址, which are section titles. */
+function extractLabeledStreets(text: string): string[] {
+  const re = /地址\s*[:：]/g;
+  const found: string[] = [];
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text))) {
+    const prev = text.slice(Math.max(0, match.index - 2), match.index);
+    if (prev.endsWith('送貨') || prev.endsWith('公司')) continue;
+    let rest = text.slice(match.index + match[0].length);
+    const stop = rest.search(
+      /【|📩|即食燕窩|Confirmation|送貨日|送貨日期|收件人|電話|數量|包裝|味道|Special|總額|扣減|Big\s*Day/i,
+    );
+    if (stop >= 0) rest = rest.slice(0, stop);
+    const street = rest.replace(/\s+/g, ' ').trim().replace(/[，,、；;]+$/g, '');
+    if (isStreetAddress(street)) found.push(street);
+  }
+  return dedupeText(found);
+}
+
+function extractStatedAddressChanges(text: string): string[] {
+  const found: string[] = [];
+  const patterns = [
+    /收件人(?:姓名)?改為\s*[^；;【]+/g,
+    /電話[^；;【]{0,24}→[^；;【]+/g,
+    /送貨日(?:期)?[^；;【]{0,40}→[^；;【]+/g,
+  ];
+  for (const pattern of patterns) {
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(text))) {
+      const clause = match[0].replace(/\s+/g, ' ').trim();
+      if (clause) found.push(clause);
+    }
+  }
+  return dedupeText(found);
+}
+
+function dropUnchangedClauses(text: string): string {
+  const parts = text.split(/[；;]/).map((part) => part.trim()).filter(Boolean);
+  if (!parts.length) return '';
+  const kept = parts.filter((part) => !UNCHANGED_ADDRESS_CLAUSE.test(part));
+  if (!kept.length) return '';
+  if (kept.length === parts.length && parts.length < 2) return text.trim();
+  return kept.join('；');
+}
+
+function isConfirmationDump(text: string): boolean {
+  if (CONFIRMATION_DUMP.test(text)) return true;
+  return (
+    /地址\s*[:：]/.test(text) &&
+    /(?:送貨日|收件人|電話)/.test(text) &&
+    /(?:味道\s*[:：]|總額|Special|數量\s*[:：]|Big\s*Day)/i.test(text)
+  );
+}
+
+/**
+ * Keep the street address and any clause that states an address-field change.
+ * A pasted 即食燕窩 confirmation repeats delivery date, recipient, phone, flavors,
+ * and price; those are not the change.
+ */
+export function trimAddressDetail(text: string): string {
+  const raw = text.replace(/\s+/g, ' ').trim();
+  if (!raw) return '';
+  if (!isConfirmationDump(raw)) return dropUnchangedClauses(raw);
+  const parts = dedupeText([...extractLabeledStreets(raw), ...extractStatedAddressChanges(raw)]);
+  return parts.join('；');
+}
+
+/** Display line for a stored 改地址 headline. Full confirmation blobs stay in the database. */
+export function presentAddressUpdate(headline: string): string {
+  const change = parseGiftChange('改地址', headline);
+  if (change.after === '已清除') {
+    const before = trimAddressDetail(change.before);
+    return before ? `改地址 ${before} → 已清除` : '改地址 已清除';
+  }
+  const after = trimAddressDetail(change.after || '');
+  const before = trimAddressDetail(change.before);
+  if (before && after && before !== after) return `改地址 ${before} → ${after}`;
+  if (after) return `改地址 ${after}`;
+  return '改地址';
+}
+
+interface FlavorSplit {
+  confirmation: string;
+  rest: string;
+  confirmationLeads: boolean;
+}
+
+/** Pull a real 味道確認 phrase out of a headline. `味道:` alone is a breakdown, not a confirmation. */
+function splitFlavorConfirmation(text: string): FlavorSplit {
+  const raw = text.trim();
+  const paren = /（(味道確認[^）]*)）/.exec(raw);
+  if (paren) {
+    const rest = raw.replace(paren[0], '').replace(/^[、；;\s]+|[、；;\s]+$/g, '').trim();
+    return { confirmation: paren[1].trim(), rest, confirmationLeads: false };
+  }
+  const lead = /^(味道確認[^；;]*)/.exec(raw);
+  if (lead) {
+    const rest = raw.slice(lead[0].length).replace(/^[；;\s]+/, '').trim();
+    return { confirmation: lead[1].trim(), rest, confirmationLeads: true };
+  }
+  const mid = /(味道確認[^；;）)]*)/.exec(raw);
+  if (mid) {
+    const rest = raw
+      .replace(mid[0], '')
+      .replace(/[；;]{2,}/g, '；')
+      .replace(/^[；;\s]+|[；;\s]+$/g, '')
+      .trim();
+    return { confirmation: mid[1].trim(), rest, confirmationLeads: false };
+  }
+  return { confirmation: '', rest: raw, confirmationLeads: false };
+}
+
+function presentFlavorAware(tag: string, text: string, emphasize: boolean): GiftUpdateLine[] {
+  const split = splitFlavorConfirmation(text);
+  const rest = dropUnchangedClauses(split.rest);
+  const lines: GiftUpdateLine[] = [];
+  const main = rest || (split.confirmation ? '' : text.trim());
+  const mainLine = main ? { tag, text: main, emphasize } : null;
+  const confirmLine = split.confirmation
+    ? { tag: '味道確認', text: split.confirmation, emphasize: false }
+    : null;
+  if (split.confirmationLeads) {
+    if (confirmLine) lines.push(confirmLine);
+    if (mainLine) lines.push(mainLine);
+  } else {
+    if (mainLine) lines.push(mainLine);
+    if (confirmLine) lines.push(confirmLine);
+  }
+  if (!lines.length) lines.push({ tag, text: text.trim() || tag, emphasize });
+  return lines;
+}
+
+function presentStoredGiftUpdate(tag: string, headline: string): GiftUpdateLine[] {
   if (tag === '改數量') {
     const view = presentQuantityChange(headline);
-    return { tag: view.tag, text: view.text, emphasize: view.emphasize };
+    return presentFlavorAware(view.tag, view.text, view.emphasize);
   }
   if (tag === '改地址') {
-    const change = parseGiftChange(tag, headline);
-    if (change.before && change.after) return { tag: '改地址', text: `改地址 ${change.before} → ${change.after}`, emphasize: false };
-    if (change.after) return { tag: '改地址', text: `改地址 ${change.after}`, emphasize: false };
-    return { tag: '改地址', text: headline.trim() || '改地址', emphasize: false };
+    return presentFlavorAware('改地址', presentAddressUpdate(headline), false);
   }
-  if (tag === '新訂單') return { tag: '新訂單', text: headline.trim() || '新回禮訂單', emphasize: false };
-  if (tag === '要改單') return { tag: '要改單', text: headline.trim() || '要改單', emphasize: false };
+  if (tag === '新訂單') return [{ tag: '新訂單', text: headline.trim() || '新回禮訂單', emphasize: false }];
+  if (tag === '要改單') return presentFlavorAware('要改單', headline.trim() || '要改單', false);
   const label = tag.trim() || '更新';
-  return { tag: label, text: headline.trim() || label, emphasize: false };
+  return presentFlavorAware(label, headline.trim() || label, false);
 }
 
 interface FeedDraft {
@@ -851,19 +1018,21 @@ export function buildOpsFeed(input: {
   if (input.chip === 'all' || input.chip === 'gift') {
     for (const row of input.giftRows) {
       if (row.source !== 'gift' || !row.date) continue;
-      const view = presentStoredGiftUpdate(row.tag, row.headline);
-      drafts.push({
-        key: row.key,
-        date: row.date,
-        time: row.eventTime || '',
-        category: 'WEDDING',
-        tag: view.tag,
-        text: view.text,
-        emphasize: view.emphasize,
-        orderLabel: orderPersonLabel(row.orderNumber, row.name),
-        sourceUrl: row.sourceUrl,
-        sample: false,
-        group: `${row.date}|${orderIdentity('gift', row.orderNumber, row.orderId, row.name)}`,
+      const views = presentStoredGiftUpdate(row.tag, row.headline);
+      views.forEach((view, index) => {
+        drafts.push({
+          key: views.length > 1 ? `${row.key}:${index}:${view.tag}` : row.key,
+          date: row.date,
+          time: row.eventTime || '',
+          category: 'WEDDING',
+          tag: view.tag,
+          text: view.text,
+          emphasize: view.emphasize,
+          orderLabel: orderPersonLabel(row.orderNumber, row.name),
+          sourceUrl: row.sourceUrl,
+          sample: false,
+          group: `${row.date}|${orderIdentity('gift', row.orderNumber, row.orderId, row.name)}`,
+        });
       });
     }
   }

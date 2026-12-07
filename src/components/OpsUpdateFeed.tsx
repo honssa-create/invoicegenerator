@@ -1,5 +1,7 @@
 import {
   OPS_QUANTITY_TEXT_STYLE,
+  OPS_SHIP_FOCUS_LABEL,
+  opsShipWindow,
   opsUpdateTagStyle,
   type OpsFeedDay,
 } from '@/lib/ops-updates';
@@ -12,6 +14,24 @@ function SourceLink({ href, label }: { href: string; label: string }) {
     <a href={href} target="_blank" rel="noreferrer" className="font-medium text-brand-700 hover:underline">
       {label}
     </a>
+  );
+}
+
+function ShipMark({ shipDate, today }: { shipDate: string; today: string }) {
+  const window = opsShipWindow(shipDate, today);
+  if (!window) return null;
+  const todayShip = window === 'today';
+  return (
+    <span
+      className="ml-2 inline-flex items-center rounded px-1.5 py-0.5 align-middle text-xs font-bold leading-4"
+      style={
+        todayShip
+          ? { color: '#ffffff', backgroundColor: '#111827' }
+          : { color: '#1E3A8A', backgroundColor: '#DBEAFE' }
+      }
+    >
+      {OPS_SHIP_FOCUS_LABEL[window]}
+    </span>
   );
 }
 
@@ -33,7 +53,7 @@ function TagList({ tags }: { tags: string[] }) {
 }
 
 /** Colleague-facing update list: one row per order per day, with a tag column. */
-export default function OpsUpdateFeed({ days }: { days: OpsFeedDay[] }) {
+export default function OpsUpdateFeed({ days, today }: { days: OpsFeedDay[]; today?: string }) {
   return (
     <div>
       <div className={`hidden gap-3 border-b border-gray-100 px-5 py-2 text-xs font-medium text-gray-400 sm:grid ${FEED_COLS}`}>
@@ -52,7 +72,10 @@ export default function OpsUpdateFeed({ days }: { days: OpsFeedDay[] }) {
               <div className={`flex flex-col gap-1 text-sm sm:grid sm:items-start sm:gap-3 ${FEED_COLS}`}>
                 <span className="whitespace-nowrap tabular-nums text-gray-700">{row.time || '—'}</span>
                 <span className="text-gray-800">{row.category}</span>
-                <span className="font-medium text-gray-900">{row.orderLabel}</span>
+                <span className="font-medium text-gray-900">
+                  {row.orderLabel}
+                  <ShipMark shipDate={row.shipDate} today={today || ''} />
+                </span>
                 <TagList tags={row.tags} />
                 <div className="min-w-0 space-y-1">
                   {row.sample && (

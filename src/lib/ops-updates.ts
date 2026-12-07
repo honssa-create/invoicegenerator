@@ -703,12 +703,75 @@ export function toggleOpsShipFocus(selected: OpsShipFocus[], focus: OpsShipFocus
   return [...selected, focus];
 }
 
+/** Inclusive Hong Kong calendar-day range for the update feed (`YYYY-MM-DD`). */
+export interface OpsDateFilter {
+  from: string;
+  to: string;
+}
+
+export function opsDateFilterActive(filter: OpsDateFilter | null | undefined): boolean {
+  return Boolean(filter?.from);
+}
+
+/** `from` / `to` query params. Blank means no date filter. A lone `from` is a single day. */
+export function parseOpsDateFilter(
+  fromRaw: string | null | undefined,
+  toRaw: string | null | undefined,
+): OpsDateFilter | null {
+  const from = normalizeIsoDate(fromRaw);
+  const to = normalizeIsoDate(toRaw);
+  if (!from && !to) return null;
+  const start = from || to;
+  const end = to || from || start;
+  if (!start) return null;
+  if (start <= end) return { from: start, to: end };
+  return { from: end, to: start };
+}
+
+export function formatOpsDateFromQuery(filter: OpsDateFilter | null | undefined): string {
+  return opsDateFilterActive(filter) ? filter!.from : '';
+}
+
+export function formatOpsDateToQuery(filter: OpsDateFilter | null | undefined): string {
+  if (!opsDateFilterActive(filter)) return '';
+  return filter!.from === filter!.to ? '' : filter!.to;
+}
+
+/** Inclusive range on normalized `YYYY-MM-DD` keys (same as feed day headers). */
+export function opsFeedDayInDateRange(dayYmd: string, filter: OpsDateFilter | null | undefined): boolean {
+  if (!opsDateFilterActive(filter)) return true;
+  const day = normalizeIsoDate(dayYmd);
+  if (!day) return false;
+  return day >= filter!.from && day <= filter!.to;
+}
+
+export function filterOpsFeedByDate(days: OpsFeedDay[], filter: OpsDateFilter | null | undefined): OpsFeedDay[] {
+  if (!opsDateFilterActive(filter)) return days;
+  return days.filter((day) => opsFeedDayInDateRange(day.date, filter));
+}
+
+/** Hong Kong calendar day for an ISO instant (for grouping/filter tests at HK midnight). */
+export function hkYmdFromInstant(iso: string): string {
+  const raw = String(iso || '').trim();
+  if (!raw) return '';
+  const parsed = Date.parse(raw);
+  if (Number.isFinite(parsed)) return hkClock(new Date(parsed)).ymd;
+  return normalizeIsoDate(raw);
+}
+
 /** Tags, search, and ship focus. A row must satisfy every active control. */
 export function filterOpsFeed(
   days: OpsFeedDay[],
-  input: { tags?: string[]; query?: string; ship?: OpsShipFocus[]; today: string },
+  input: {
+    tags?: string[];
+    query?: string;
+    ship?: OpsShipFocus[];
+    date?: OpsDateFilter | null;
+    today: string;
+  },
 ): OpsFeedDay[] {
-  let current = filterOpsFeedByTags(days, input.tags || []);
+  let current = filterOpsFeedByDate(days, input.date);
+  current = filterOpsFeedByTags(current, input.tags || []);
   const query = String(input.query || '');
   if (query.trim()) {
     const next: OpsFeedDay[] = [];

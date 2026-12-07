@@ -4,7 +4,13 @@ import {
   OPS_TARGET_SHIP_OFFSET_DAYS,
   buildOpsFeed,
   filterOpsFeed,
+  filterOpsFeedByDate,
   filterOpsFeedByTags,
+  formatOpsDateFromQuery,
+  formatOpsDateToQuery,
+  hkYmdFromInstant,
+  opsFeedDayInDateRange,
+  parseOpsDateFilter,
   formatOpsTagQuery,
   opsFeedTagChips,
   opsShipFocusCounts,
@@ -1280,6 +1286,120 @@ describe('ops search and ship callouts', () => {
       orderShipDates: { 10558: '2026-12-07' },
     });
     expect(page.board.find((item) => item.orderNumber === '10558')?.shipDate).toBe('2026-12-07');
+  });
+});
+
+describe('ops feed date filter', () => {
+  const row = (partial: Partial<Parameters<typeof buildOpsFeed>[0]['giftRows'][number]>) => ({
+    source: 'gift' as const,
+    key: 'k1',
+    orderId: 1,
+    orderNumber: '100',
+    name: 'Guest',
+    tag: '新訂單',
+    headline: '新回禮訂單',
+    date: '2026-12-05',
+    sourceUrl: '',
+    localUrl: '',
+    tone: 'plain' as const,
+    ...partial,
+  });
+
+  const multiDayFeed = () =>
+    buildOpsFeed({
+      giftRows: [
+        row({ key: 'd5', date: '2026-12-05', orderNumber: 'A' }),
+        row({ key: 'd6', date: '2026-12-06', orderNumber: 'B', tag: '加單', headline: '加單 1樽' }),
+        row({ key: 'd7', date: '2026-12-07', orderNumber: 'C' }),
+      ],
+      reschedules: [],
+      today: '2026-12-07',
+      chip: 'all',
+    });
+
+  it('filters a single day and an inclusive range on feed day headers', () => {
+    const days = multiDayFeed();
+    expect(filterOpsFeedByDate(days, { from: '2026-12-06', to: '2026-12-06' }).map((d) => d.date)).toEqual([
+      '2026-12-06',
+    ]);
+    expect(filterOpsFeedByDate(days, { from: '2026-12-05', to: '2026-12-07' }).map((d) => d.date)).toEqual([
+      '2026-12-07',
+      '2026-12-06',
+      '2026-12-05',
+    ]);
+    expect(filterOpsFeedByDate(days, { from: '2026-12-08', to: '2026-12-09' })).toEqual([]);
+  });
+
+  it('parses URL params, shortcuts, clearing, and swapped ranges', () => {
+    expect(parseOpsDateFilter(null, null)).toBeNull();
+    expect(parseOpsDateFilter('2026-12-05', null)).toEqual({ from: '2026-12-05', to: '2026-12-05' });
+    expect(parseOpsDateFilter('2026-12-05', '2026-12-07')).toEqual({ from: '2026-12-05', to: '2026-12-07' });
+    expect(parseOpsDateFilter('2026-12-07', '2026-12-05')).toEqual({ from: '2026-12-05', to: '2026-12-07' });
+    expect(formatOpsDateFromQuery({ from: '2026-12-07', to: '2026-12-07' })).toBe('2026-12-07');
+    expect(formatOpsDateToQuery({ from: '2026-12-07', to: '2026-12-07' })).toBe('');
+    expect(formatOpsDateToQuery({ from: '2026-12-05', to: '2026-12-07' })).toBe('2026-12-07');
+    expect(formatOpsDateFromQuery(null)).toBe('');
+    expect(opsFeedDayInDateRange('2026-12-06', { from: '2026-12-05', to: '2026-12-07' })).toBe(true);
+    expect(opsFeedDayInDateRange('2026-12-04', { from: '2026-12-05', to: '2026-12-07' })).toBe(false);
+  });
+
+  it('ANDs with tags, search, and ship; empty when nothing matches', () => {
+    const days = multiDayFeed();
+    const todayShortcut = filterOpsFeed(days, { date: { from: '2026-12-07', to: '2026-12-07' }, today: '2026-12-07' });
+    expect(todayShortcut.flatMap((d) => d.rows).map((r) => r.orderLabel)).toEqual(['#C Guest']);
+    const yesterday = filterOpsFeed(days, {
+      date: { from: '2026-12-06', to: '2026-12-06' },
+      today: '2026-12-07',
+    });
+    expect(yesterday.flatMap((d) => d.rows)).toHaveLength(1);
+    const andTag = filterOpsFeed(days, {
+      date: { from: '2026-12-05', to: '2026-12-07' },
+      tags: ['加單'],
+      today: '2026-12-07',
+    });
+    expect(andTag.flatMap((d) => d.rows).map((r) => r.orderLabel)).toEqual(['#B Guest']);
+    const andSearch = filterOpsFeed(days, {
+      date: { from: '2026-12-05', to: '2026-12-07' },
+      query: 'B',
+      today: '2026-12-07',
+    });
+    expect(andSearch.flatMap((d) => d.rows)).toHaveLength(1);
+    const andShip = filterOpsFeed(days, {
+      date: { from: '2026-12-05', to: '2026-12-07' },
+      ship: ['today'],
+      today: '2026-12-07',
+    });
+    expect(andShip.flatMap((d) => d.rows)).toHaveLength(0);
+    expect(
+      filterOpsFeed(days, { date: { from: '2026-12-01', to: '2026-12-02' }, today: '2026-12-07' }),
+    ).toEqual([]);
+  });
+
+  it('uses Hong Kong calendar days at UTC midnight boundaries', () => {
+    expect(hkYmdFromInstant('2026-12-06T15:59:00.000Z')).toBe('2026-12-06');
+    expect(hkYmdFromInstant('2026-12-06T16:00:00.000Z')).toBe('2026-12-07');
+    const days = buildOpsFeed({
+      giftRows: [
+        row({
+          key: 'hk6',
+          date: hkYmdFromInstant('2026-12-06T15:59:00.000Z'),
+          orderNumber: 'HK6',
+        }),
+        row({
+          key: 'hk7',
+          date: hkYmdFromInstant('2026-12-06T16:00:00.000Z'),
+          orderNumber: 'HK7',
+        }),
+      ],
+      reschedules: [],
+      today: '2026-12-07',
+      chip: 'all',
+    });
+    expect(
+      filterOpsFeed(days, { date: { from: '2026-12-07', to: '2026-12-07' }, today: '2026-12-07' }).flatMap((d) =>
+        d.rows.map((r) => r.orderLabel),
+      ),
+    ).toEqual(['#HK7 Guest']);
   });
 });
 

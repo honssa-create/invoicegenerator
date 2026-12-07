@@ -5,6 +5,9 @@ import {
   buildOpsFeed,
   buildOpsPageModel,
   buildWeddingGiftUpdateEvents,
+  formatGiftQuantityHeadline,
+  opsUpdateTagStyle,
+  presentQuantityChange,
   eventClockTime,
   extractWooWaybill,
   filterBoardRows,
@@ -182,8 +185,36 @@ describe('wedding gift updates', () => {
       nextFields: { qty_osmanthus: '70', qty_rock_sugar: '10' },
     });
     expect(events.map((event) => event.tag)).toEqual(['改數量', '改地址']);
-    expect(events[0].headline).toBe('桂花 50→70樽');
+    expect(events[0].headline).toBe('加單 20樽（60→80）、桂花 50→70');
+    expect(events[0].signature).toBe('qty_osmanthus:70');
     expect(events[1].headline).toContain('九龍尖沙咀廣東道1號');
+  });
+
+  it('includes an unchanged flavor in the bottle total and keeps a size label', () => {
+    const events = buildWeddingGiftUpdateEvents({
+      inserted: false,
+      previousAddress: '九龍',
+      nextAddress: '九龍',
+      previousFields: { qty_osmanthus: '292', qty_rock_sugar: '20', bottle_capacity: '45g' },
+      nextFields: { qty_osmanthus: '312', qty_rock_sugar: '20', bottle_capacity: '45g' },
+    });
+    expect(events).toEqual([
+      {
+        tag: '改數量',
+        headline: '加單 20樽（312→332）、45g：桂花 292→312',
+        signature: 'qty_osmanthus:312',
+      },
+    ]);
+  });
+
+  it('writes a decrease with the order total and does not call it 加單', () => {
+    const events = buildWeddingGiftUpdateEvents({
+      inserted: false,
+      previousFields: { qty_rock_sugar: '192' },
+      nextFields: { qty_rock_sugar: '180' },
+    });
+    expect(events[0].tag).toBe('改數量');
+    expect(events[0].headline).toBe('減單 12樽（192→180）、冰糖 192→180');
   });
 
   it('emits nothing when quantity and address are unchanged', () => {
@@ -568,20 +599,27 @@ describe('ops update feed', () => {
     });
     expect(days.map((day) => day.heading)).toEqual(['今日 · 2026年12月4日', '昨日 · 2026年12月3日']);
     const todayRows = days[0].rows;
-    expect(todayRows.find((row) => row.key === 'new')?.time).toBe('');
-    expect(todayRows.find((row) => row.key === 'addr')?.changed).toBe(true);
-    expect(todayRows.find((row) => row.key === 'addr')?.before).toBe('');
-    expect(todayRows.find((row) => row.key === 'addr')?.after).toBe('九龍尖沙咀廣東道1號');
-    expect(todayRows.find((row) => row.key === 'new')?.changed).toBe(false);
-    expect(todayRows.find((row) => row.key === 'new')?.plain).toBe('新回禮訂單');
+    expect(todayRows.map((row) => row.orderLabel)).toEqual(['#1046 Ben Wong', '#W-20 Lee', '#W-88 Chan Tai Man']);
+    const lee = todayRows.find((row) => row.orderLabel === '#W-20 Lee');
+    expect(lee?.time).toBe('11:19');
+    expect(lee?.tags).toEqual(['改地址']);
+    expect(lee?.lines.map((line) => line.text)).toEqual(['改地址 九龍尖沙咀廣東道1號']);
+    const chan = todayRows.find((row) => row.orderLabel === '#W-88 Chan Tai Man');
+    expect(chan?.time).toBe('');
+    expect(chan?.tags).toEqual(['新訂單']);
+    expect(chan?.lines[0].text).toBe('新回禮訂單');
+    expect(chan?.lines[0].emphasize).toBe(false);
     const woo = todayRows.find((row) => row.category === 'WOO改期');
     expect(woo?.orderLabel).toBe('#1046 Ben Wong');
-    expect(woo?.before).toBe('12/5');
-    expect(woo?.after).toBe('12/18');
+    expect(woo?.lines[0].text).toBe('改期 12/5 → 12/18');
+    expect(woo?.tags).toEqual(['改期']);
     expect(woo?.sourceUrl).toBe('');
     expect(woo?.time).toBe('11:38');
-    expect(days[1].rows[0].before).toBe('桂花 20');
-    expect(days[1].rows[0].after).toBe('30樽');
+    expect(days[1].rows).toHaveLength(1);
+    expect(days[1].rows[0].tags).toEqual(['加單']);
+    expect(days[1].rows[0].lines[0].text).toBe('加單 10樽、桂花 20→30');
+    expect(days[1].rows[0].lines[0].emphasize).toBe(true);
+    expect(days[1].rows[0].lines[0].text).not.toContain('（20→30）');
     expect(days.some((day) => day.rows.some((row) => row.sample))).toBe(false);
   });
 
@@ -590,10 +628,143 @@ describe('ops update feed', () => {
     expect(rules[0].rows).toHaveLength(1);
     expect(rules[0].rows[0].sample).toBe(true);
     expect(rules[0].rows[0].category).toBe('規則');
-    expect(rules[0].rows[0].plain).toContain('示例');
+    expect(rules[0].rows[0].lines[0].text).toContain('示例');
     expect(rules[0].rows[0].time).toBe('');
     const wooOnly = buildOpsFeed({ giftRows: gift, reschedules: [], today: '2026-12-04', chip: 'woo' });
     expect(wooOnly).toEqual([]);
+  });
+
+  it('groups the same order on the same Hong Kong day and leaves other orders alone', () => {
+    const address =
+      '63883025 banquet duty 118-130 NATHAN ROAD, TSIMSHATSUI, KOWLOON HONG KONG 美麗華酒店18樓 4號宴會廳';
+    const days = buildOpsFeed({
+      giftRows: [
+        {
+          key: 'addr',
+          source: 'gift',
+          orderId: 94,
+          orderNumber: 'z94v8egmu5',
+          name: 'Yam Ching & Jacky Lam',
+          date: '2026-12-07',
+          tag: '改地址',
+          headline: `地址改為：${address}`,
+          sourceUrl: 'https://app.clickup.com/t/z94v8egmu5',
+          localUrl: '/orders/94',
+          tone: 'change',
+          eventTime: '14:17',
+        },
+        {
+          key: 'new',
+          source: 'gift',
+          orderId: 94,
+          orderNumber: '#z94v8egmu5',
+          name: 'Yam Ching & Jacky Lam',
+          date: '2026-12-07',
+          tag: '新訂單',
+          headline: '新回禮訂單',
+          sourceUrl: 'https://app.clickup.com/t/z94v8egmu5',
+          localUrl: '/orders/94',
+          tone: 'plain',
+          eventTime: '13:02',
+        },
+        {
+          key: 'other',
+          source: 'gift',
+          orderId: 95,
+          orderNumber: 'z94other',
+          name: 'Other Couple',
+          date: '2026-12-07',
+          tag: '新訂單',
+          headline: '新回禮訂單',
+          sourceUrl: 'https://app.clickup.com/t/z94other',
+          localUrl: '',
+          tone: 'plain',
+          eventTime: '15:00',
+        },
+        {
+          key: 'next-day',
+          source: 'gift',
+          orderId: 94,
+          orderNumber: 'z94v8egmu5',
+          name: 'Yam Ching & Jacky Lam',
+          date: '2026-12-08',
+          tag: '改數量',
+          headline: '加單 20樽（312→332）、桂花 292→312',
+          sourceUrl: 'https://app.clickup.com/t/z94v8egmu5',
+          localUrl: '',
+          tone: 'change',
+          eventTime: '09:10',
+        },
+      ],
+      reschedules: [],
+      today: '2026-12-08',
+      chip: 'all',
+    });
+    const sameDay = days.find((day) => day.date === '2026-12-07');
+    expect(sameDay?.rows).toHaveLength(2);
+    const grouped = sameDay?.rows.find((row) => row.orderLabel.includes('Yam Ching'));
+    expect(grouped?.time).toBe('13:02–14:17');
+    expect(grouped?.tags).toEqual(['新訂單', '改地址']);
+    expect(grouped?.lines.map((line) => line.text)).toEqual(['新回禮訂單', `改地址 ${address}`]);
+    expect(grouped?.sourceUrl).toBe('https://app.clickup.com/t/z94v8egmu5');
+    expect(sameDay?.rows.find((row) => row.orderLabel.includes('Other'))?.lines).toHaveLength(1);
+    const nextDay = days.find((day) => day.date === '2026-12-08');
+    expect(nextDay?.rows).toHaveLength(1);
+    expect(nextDay?.rows[0].tags).toEqual(['加單']);
+    expect(nextDay?.rows[0].lines[0].text).toBe('加單 20樽（312→332）、桂花 292→312');
+    expect(nextDay?.rows[0].lines[0].emphasize).toBe(true);
+  });
+});
+
+describe('quantity change presentation', () => {
+  it('keeps order totals when the headline already has them, and does not invent them from one flavor', () => {
+    expect(presentQuantityChange('加單 20樽（312→332）、桂花 292→312')).toMatchObject({
+      tag: '加單',
+      text: '加單 20樽（312→332）、桂花 292→312',
+      hasOrderTotal: true,
+      emphasize: true,
+    });
+    expect(presentQuantityChange('桂花 50→70樽')).toEqual({
+      tag: '加單',
+      text: '加單 20樽、桂花 50→70',
+      emphasize: true,
+      hasOrderTotal: false,
+    });
+    expect(presentQuantityChange('加單100樽 240→340樽')).toMatchObject({
+      tag: '加單',
+      text: '加單 100樽（240→340）',
+      hasOrderTotal: true,
+    });
+    expect(presentQuantityChange('加單10樽 70→80樽').text).toBe('加單 10樽（70→80）');
+    expect(presentQuantityChange('加單 35樽 65→100樽（味道確認桂花）').text).toBe(
+      '加單 35樽（65→100）（味道確認桂花）',
+    );
+    expect(presentQuantityChange('加單 10樽 190→200樽、冰糖 90→95、桂花 100→105').text).toBe(
+      '加單 10樽（190→200）、冰糖 90→95、桂花 100→105',
+    );
+    expect(presentQuantityChange('減單12樽 192→180樽')).toEqual({
+      tag: '改數量',
+      text: '減單 12樽（192→180）',
+      emphasize: true,
+      hasOrderTotal: true,
+    });
+    const flavorScoped = presentQuantityChange(
+      '加單 10樽 45ml 冰糖 160→170樽（45ml 桂花40／冰糖40／紅棗40，25ml 冰糖25／桂花25）',
+    );
+    expect(flavorScoped.hasOrderTotal).toBe(false);
+    expect(flavorScoped.tag).toBe('加單');
+    expect(flavorScoped.text.startsWith('加單 10樽、')).toBe(true);
+    expect(flavorScoped.text).toContain('冰糖 160→170');
+    expect(flavorScoped.text).not.toContain('（160→170）');
+  });
+
+  it('uses distinct colors for 新訂單, 加單, and 改地址', () => {
+    expect(opsUpdateTagStyle('新訂單').color).toBe('#2E7D32');
+    expect(opsUpdateTagStyle('加單').color).toBe('#c00');
+    expect(opsUpdateTagStyle('改地址').color).toBe('#1565C0');
+    const colors = ['新訂單', '加單', '改地址', '改期', '要改單'].map((tag) => opsUpdateTagStyle(tag).color);
+    expect(new Set(colors).size).toBe(colors.length);
+    expect(formatGiftQuantityHeadline({ qty_osmanthus: '1' }, { qty_osmanthus: '1' })).toBe('');
   });
 });
 

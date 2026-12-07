@@ -91,6 +91,20 @@ export async function recordClickUpOpsUpdate(
   }
 }
 
+async function loadOrderShipDates(userId: number, orderIds: number[]): Promise<Record<number, string>> {
+  const unique = Array.from(new Set(orderIds.filter((id) => Number.isInteger(id) && id > 0)));
+  if (!unique.length) return {};
+  const marks = unique.map(() => '?').join(', ');
+  const rows = (await db
+    .prepare(`SELECT id, due_date, fields_json FROM orders WHERE user_id = ? AND id IN (${marks})`)
+    .all(userId, ...unique)) as { id: number; due_date: string | null; fields_json: string | null }[];
+  const out: Record<number, string> = {};
+  for (const row of rows) {
+    out[row.id] = resolveTargetShipDate(parseFields(row.fields_json), row.due_date).targetShipDate;
+  }
+  return out;
+}
+
 function toSourceOrder(row: OrderRow, storeUrl: string): OpsSourceOrder {
   const fields = parseFields(row.fields_json);
   const dates = resolveTargetShipDate(fields, row.due_date);
@@ -192,6 +206,10 @@ export async function loadOpsPage(userId: number, monthRaw: string | null): Prom
     headline: row.headline,
     sourceUrl: row.source_url || '',
   }));
+  const orderShipDates = await loadOrderShipDates(
+    userId,
+    events.map((event) => event.orderId || 0),
+  );
 
   return buildOpsPageModel({
     wooOrders,
@@ -204,6 +222,7 @@ export async function loadOpsPage(userId: number, monthRaw: string | null): Prom
     clickupConfigured: clickupOn,
     nestieeLastSync,
     clickupLastSync,
+    orderShipDates,
   });
 }
 

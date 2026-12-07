@@ -7,14 +7,19 @@ import OpsTagFilter from '@/components/OpsTagFilter';
 import OpsUpdateFeed from '@/components/OpsUpdateFeed';
 import { useAuth } from '@/components/AuthProvider';
 import {
+  OPS_SHIP_FOCUS_LABEL,
   buildOpsFeed,
-  filterOpsFeedByTags,
+  filterOpsFeed,
   formatOpsTagQuery,
   opsFeedTagChips,
+  opsShipFocusCounts,
+  parseOpsShipFocus,
   parseOpsTagFilter,
+  toggleOpsShipFocus,
   toggleOpsTagFilter,
   type OpsFeedReschedule,
   type OpsPageModel,
+  type OpsShipFocus,
 } from '@/lib/ops-updates';
 
 export default function OpsUpdatesPage() {
@@ -23,6 +28,8 @@ export default function OpsUpdatesPage() {
   const [page, setPage] = useState<OpsPageModel | null>(null);
   const [reschedules, setReschedules] = useState<OpsFeedReschedule[]>([]);
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
+  const [query, setQuery] = useState('');
+  const [shipFocus, setShipFocus] = useState<OpsShipFocus[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [syncing, setSyncing] = useState(false);
@@ -53,8 +60,10 @@ export default function OpsUpdatesPage() {
   }, [load]);
 
   useEffect(() => {
-    const query = new URLSearchParams(window.location.search).get('tags');
-    setSelectedTags(parseOpsTagFilter(query));
+    const params = new URLSearchParams(window.location.search);
+    setSelectedTags(parseOpsTagFilter(params.get('tags')));
+    setQuery(params.get('q') || '');
+    setShipFocus(parseOpsShipFocus(params.get('ship')));
   }, []);
 
   const loadedDays = useMemo(() => {
@@ -68,17 +77,37 @@ export default function OpsUpdatesPage() {
   }, [page, reschedules]);
 
   const tagChips = useMemo(() => opsFeedTagChips(loadedDays), [loadedDays]);
-  const days = useMemo(() => filterOpsFeedByTags(loadedDays, selectedTags), [loadedDays, selectedTags]);
+  const shipCounts = useMemo(
+    () => opsShipFocusCounts(loadedDays, page?.today || ''),
+    [loadedDays, page?.today],
+  );
+  const days = useMemo(
+    () => filterOpsFeed(loadedDays, { tags: selectedTags, query, ship: shipFocus, today: page?.today || '' }),
+    [loadedDays, selectedTags, query, shipFocus, page?.today],
+  );
+
+  function writeView(next: { tags: string[]; query: string; ship: OpsShipFocus[] }) {
+    setSelectedTags(next.tags);
+    setQuery(next.query);
+    setShipFocus(next.ship);
+    const url = new URL(window.location.href);
+    const tags = formatOpsTagQuery(next.tags);
+    if (tags) url.searchParams.set('tags', tags);
+    else url.searchParams.delete('tags');
+    const q = next.query.trim();
+    if (q) url.searchParams.set('q', q);
+    else url.searchParams.delete('q');
+    if (next.ship.length) url.searchParams.set('ship', next.ship.join(','));
+    else url.searchParams.delete('ship');
+    window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+  }
 
   function toggleTag(tag: string) {
-    const next = toggleOpsTagFilter(selectedTags, tag);
-    setSelectedTags(next);
-    const url = new URL(window.location.href);
-    const query = formatOpsTagQuery(next);
-    if (query) url.searchParams.set('tags', query);
-    else url.searchParams.delete('tags');
-    const nextUrl = `${url.pathname}${url.search}${url.hash}`;
-    window.history.replaceState(null, '', nextUrl);
+    writeView({ tags: toggleOpsTagFilter(selectedTags, tag), query, ship: shipFocus });
+  }
+
+  function toggleShip(focus: OpsShipFocus) {
+    writeView({ tags: selectedTags, query, ship: toggleOpsShipFocus(shipFocus, focus) });
   }
 
   const anomalies = page?.anomalies || [];
@@ -126,6 +155,46 @@ export default function OpsUpdatesPage() {
         )}
       </div>
 
+      <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+        <input
+          type="search"
+          value={query}
+          onChange={(event) => writeView({ tags: selectedTags, query: event.target.value, ship: shipFocus })}
+          placeholder="單號或客人姓名"
+          aria-label="搜尋單號或客人姓名"
+          className="w-full rounded-lg border border-gray-300 px-3 py-1.5 text-sm outline-none focus:border-gray-900 sm:w-64"
+        />
+        {(['today', 'tomorrow'] as OpsShipFocus[]).map((focus) => {
+          const active = shipFocus.includes(focus);
+          return (
+            <button
+              key={focus}
+              type="button"
+              aria-pressed={active}
+              onClick={() => toggleShip(focus)}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-sm font-bold ${
+                active ? 'ring-2 ring-gray-900 ring-offset-1' : ''
+              }`}
+              style={
+                focus === 'today'
+                  ? {
+                      color: active ? '#ffffff' : '#111827',
+                      backgroundColor: active ? '#111827' : '#ffffff',
+                      borderColor: '#111827',
+                    }
+                  : {
+                      color: '#1E3A8A',
+                      backgroundColor: active ? '#DBEAFE' : '#ffffff',
+                      borderColor: '#93C5FD',
+                    }
+              }
+            >
+              <span>{OPS_SHIP_FOCUS_LABEL[focus]}</span>
+              <span className="tabular-nums text-xs font-semibold opacity-80">{shipCounts[focus]}</span>
+            </button>
+          );
+        })}
+      </div>
       <OpsTagFilter chips={tagChips} selected={selectedTags} onToggle={toggleTag} />
 
       {error && (
@@ -165,7 +234,7 @@ export default function OpsUpdatesPage() {
         ) : days.length === 0 ? (
           <p className="px-4 py-6 text-sm text-gray-500 sm:px-5">這個範圍暫無更新。</p>
         ) : (
-          <OpsUpdateFeed days={days} />
+          <OpsUpdateFeed days={days} today={page?.today || ''} />
         )}
       </section>
 

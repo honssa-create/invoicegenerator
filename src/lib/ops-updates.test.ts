@@ -3,9 +3,12 @@ import { sectionForApiPath, sectionForPagePath } from './permissions';
 import {
   OPS_TARGET_SHIP_OFFSET_DAYS,
   buildOpsFeed,
+  filterOpsFeed,
   filterOpsFeedByTags,
   formatOpsTagQuery,
   opsFeedTagChips,
+  opsShipFocusCounts,
+  opsShipWindow,
   parseOpsTagFilter,
   toggleOpsTagFilter,
   buildOpsPageModel,
@@ -1166,6 +1169,117 @@ describe('ops tag filter', () => {
     expect(parseOpsTagFilter('全部')).toEqual([]);
     expect(formatOpsTagQuery(['加單', '入帳'])).toBe('加單,入帳');
     expect(formatOpsTagQuery([])).toBe('');
+  });
+});
+
+describe('ops search and ship callouts', () => {
+  const row = (
+    partial: Partial<OpsBoardRow> & Pick<OpsBoardRow, 'key' | 'orderNumber' | 'name' | 'tag' | 'headline'>,
+  ): OpsBoardRow => ({
+    source: 'gift',
+    orderId: 1,
+    date: '2026-12-05',
+    sourceUrl: '',
+    localUrl: '',
+    tone: 'plain',
+    ...partial,
+  });
+
+  const days = buildOpsFeed({
+    giftRows: [
+      row({
+        key: 'karma',
+        orderId: 10558,
+        orderNumber: '10558',
+        name: 'KARMA NG',
+        tag: '改數量',
+        headline: '加單 80樽、冰糖 0→0、桂花 0→0、紅棗 0→80',
+        shipDate: '2026-12-07',
+        eventTime: '16:03',
+      }),
+      row({
+        key: 'other',
+        orderId: 2,
+        orderNumber: '11986',
+        name: 'Parco Chan',
+        tag: '要改單',
+        headline: '已記 Full Paid $100',
+        shipDate: '2026-12-08',
+      }),
+      row({
+        key: 'nodate',
+        orderId: 3,
+        orderNumber: '99999',
+        name: 'No Date',
+        tag: '新訂單',
+        headline: '新回禮訂單 mentions 10558 in the note',
+      }),
+    ],
+    reschedules: [],
+    today: '2026-12-07',
+    chip: 'all',
+  });
+
+  it('matches order number and guest name, not the update text, and ANDs with tags', () => {
+    expect(days.flatMap((day) => day.rows).find((item) => item.orderLabel.includes('KARMA'))?.shipDate).toBe('2026-12-07');
+    const byNumber = filterOpsFeed(days, { query: '10558', today: '2026-12-07' });
+    const byHash = filterOpsFeed(days, { query: '#10558', today: '2026-12-07' });
+    const byName = filterOpsFeed(days, { query: 'karma ng', today: '2026-12-07' });
+    expect(byNumber.flatMap((day) => day.rows)).toHaveLength(1);
+    expect(byHash.flatMap((day) => day.rows)).toHaveLength(1);
+    expect(byName.flatMap((day) => day.rows)[0].orderLabel).toContain('KARMA NG');
+    expect(filterOpsFeed(days, { query: '80樽', today: '2026-12-07' }).flatMap((day) => day.rows)).toHaveLength(0);
+    expect(filterOpsFeed(days, { query: '', today: '2026-12-07' }).flatMap((day) => day.rows)).toHaveLength(3);
+    const tagged = filterOpsFeed(days, { tags: ['入帳'], query: 'karma', today: '2026-12-07' });
+    expect(tagged.flatMap((day) => day.rows)).toHaveLength(0);
+    const both = filterOpsFeed(days, { tags: ['加單'], query: '10558', today: '2026-12-07' });
+    expect(both.flatMap((day) => day.rows)).toHaveLength(1);
+  });
+
+  it('marks today and tomorrow ship dates on the Hong Kong calendar, including midnight', () => {
+    const justAfterMidnight = hkClock(new Date('2026-12-06T16:00:00.000Z'));
+    const justBeforeMidnight = hkClock(new Date('2026-12-06T15:59:00.000Z'));
+    expect(justAfterMidnight).toMatchObject({ ymd: '2026-12-07', hour: 0 });
+    expect(justBeforeMidnight.ymd).toBe('2026-12-06');
+    expect(opsShipWindow('2026-12-07', justAfterMidnight.ymd)).toBe('today');
+    expect(opsShipWindow('2026-12-08', justAfterMidnight.ymd)).toBe('tomorrow');
+    expect(opsShipWindow('2026-12-07', justBeforeMidnight.ymd)).toBe('tomorrow');
+    expect(opsShipWindow('', justAfterMidnight.ymd)).toBe('');
+    expect(opsShipWindow('2026-12-09', justAfterMidnight.ymd)).toBe('');
+
+    expect(opsShipFocusCounts(days, '2026-12-07')).toEqual({ today: 1, tomorrow: 1 });
+    const todayOnly = filterOpsFeed(days, { ship: ['today'], today: '2026-12-07' });
+    expect(todayOnly.flatMap((day) => day.rows).map((item) => item.orderLabel)).toEqual(['#10558 KARMA NG']);
+    const either = filterOpsFeed(days, { ship: ['today', 'tomorrow'], today: '2026-12-07' });
+    expect(either.flatMap((day) => day.rows)).toHaveLength(2);
+    const withTag = filterOpsFeed(days, { tags: ['入帳'], ship: ['tomorrow'], today: '2026-12-07' });
+    expect(withTag.flatMap((day) => day.rows).map((item) => item.orderLabel)).toEqual(['#11986 Parco Chan']);
+  });
+
+  it('copies a looked-up target ship date onto the gift update row', () => {
+    const page = buildOpsPageModel({
+      wooOrders: [],
+      giftRecent: [],
+      events: [
+        {
+          id: 1,
+          orderId: 10558,
+          tag: '改數量',
+          orderNumber: '10558',
+          customerName: 'KARMA NG',
+          eventDate: '2026-12-05',
+          headline: '加單 80樽',
+          sourceUrl: '',
+        },
+      ],
+      today: '2026-12-07',
+      hour: 16,
+      month: { year: 2026, month: 12 },
+      nestieeConfigured: false,
+      clickupConfigured: true,
+      orderShipDates: { 10558: '2026-12-07' },
+    });
+    expect(page.board.find((item) => item.orderNumber === '10558')?.shipDate).toBe('2026-12-07');
   });
 });
 

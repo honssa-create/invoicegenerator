@@ -453,6 +453,8 @@ export interface OpsBoardRow {
   status?: string;
   /** HH:MM when the gift event stored a clock time. */
   eventTime?: string;
+  /** Target ship date (YYYY-MM-DD) from the order. Empty when the order has no delivery date. */
+  shipDate?: string;
 }
 
 /** Clock time from a stored timestamp. A date-only value stays empty — no invented time. */
@@ -525,6 +527,8 @@ export interface OpsFeedRow {
   orderLabel: string;
   sourceUrl: string;
   sample: boolean;
+  /** Target ship date. Empty when unknown — those rows are not marked 今日送貨 / 明日送貨. */
+  shipDate: string;
 }
 
 /**
@@ -645,6 +649,89 @@ export function parseOpsTagFilter(raw: string | null | undefined): string[] {
 export function formatOpsTagQuery(selected: string[]): string {
   const tags = parseOpsTagFilter(selected.join(','));
   return tags.join(',');
+}
+
+export type OpsShipFocus = 'today' | 'tomorrow';
+
+export const OPS_SHIP_FOCUS_LABEL: Record<OpsShipFocus, string> = {
+  today: '今日送貨',
+  tomorrow: '明日送貨',
+};
+
+/**
+ * Target ship date against the Hong Kong calendar day. No date means no callout.
+ * `today` is already an Asia/Hong_Kong YYYY-MM-DD (see `hkClock`).
+ */
+export function opsShipWindow(shipDate: string | null | undefined, today: string): '' | OpsShipFocus {
+  const day = normalizeIsoDate(shipDate);
+  const hkToday = normalizeIsoDate(today);
+  if (!day || !hkToday) return '';
+  if (day === hkToday) return 'today';
+  if (day === addCalendarDays(hkToday, 1)) return 'tomorrow';
+  return '';
+}
+
+export function opsShipFocusCounts(days: OpsFeedDay[], today: string): Record<OpsShipFocus, number> {
+  const counts = { today: 0, tomorrow: 0 };
+  for (const row of feedRows(days)) {
+    const window = opsShipWindow(row.shipDate, today);
+    if (window) counts[window] += 1;
+  }
+  return counts;
+}
+
+/** Match the visible order label only: `#10558 KARMA NG` matches `10558`, `#10558`, or `karma ng`. */
+export function matchesOpsOrderQuery(orderLabel: string, query: string): boolean {
+  const q = query.trim().toLowerCase().replace(/^#+/, '');
+  if (!q) return true;
+  const label = String(orderLabel || '').toLowerCase();
+  const stripped = label.replace(/^#/, '');
+  return label.includes(query.trim().toLowerCase()) || stripped.includes(q);
+}
+
+export function parseOpsShipFocus(raw: string | null | undefined): OpsShipFocus[] {
+  const out: OpsShipFocus[] = [];
+  for (const part of String(raw || '').split(',')) {
+    const token = part.trim();
+    if ((token === 'today' || token === 'tomorrow') && !out.includes(token)) out.push(token);
+  }
+  return out;
+}
+
+export function toggleOpsShipFocus(selected: OpsShipFocus[], focus: OpsShipFocus): OpsShipFocus[] {
+  if (selected.includes(focus)) return selected.filter((item) => item !== focus);
+  return [...selected, focus];
+}
+
+/** Tags, search, and ship focus. A row must satisfy every active control. */
+export function filterOpsFeed(
+  days: OpsFeedDay[],
+  input: { tags?: string[]; query?: string; ship?: OpsShipFocus[]; today: string },
+): OpsFeedDay[] {
+  let current = filterOpsFeedByTags(days, input.tags || []);
+  const query = String(input.query || '');
+  if (query.trim()) {
+    const next: OpsFeedDay[] = [];
+    for (const day of current) {
+      const rows = day.rows.filter((row) => matchesOpsOrderQuery(row.orderLabel, query));
+      if (rows.length) next.push({ ...day, rows });
+    }
+    current = next;
+  }
+  const ship = input.ship || [];
+  if (ship.length) {
+    const want = new Set(ship);
+    const next: OpsFeedDay[] = [];
+    for (const day of current) {
+      const rows = day.rows.filter((row) => {
+        const window = opsShipWindow(row.shipDate, input.today);
+        return window !== '' && want.has(window);
+      });
+      if (rows.length) next.push({ ...day, rows });
+    }
+    current = next;
+  }
+  return current;
 }
 
 function hexToRgba(hex: string, alpha: number): string {
@@ -1156,6 +1243,7 @@ interface FeedDraft {
   orderLabel: string;
   sourceUrl: string;
   sample: boolean;
+  shipDate: string;
   group: string;
 }
 
@@ -1227,6 +1315,7 @@ function groupFeedDrafts(drafts: FeedDraft[]): OpsFeedRow[] {
       orderLabel: byLatest[0]?.orderLabel || items[0].orderLabel,
       sourceUrl: byLatest.find((item) => item.sourceUrl)?.sourceUrl || '',
       sample: items.some((item) => item.sample),
+      shipDate: items.map((item) => item.shipDate).find((date) => date) || '',
     });
   }
   return rows;
@@ -1262,6 +1351,7 @@ export function buildOpsFeed(input: {
           orderLabel: orderPersonLabel(row.orderNumber, row.name),
           sourceUrl: row.sourceUrl,
           sample: false,
+          shipDate: normalizeIsoDate(row.shipDate) || '',
           group: `${row.date}|${orderIdentity('gift', row.orderNumber, row.orderId, row.name)}`,
         });
       });
@@ -1285,6 +1375,7 @@ export function buildOpsFeed(input: {
         orderLabel: orderPersonLabel(row.orderNumber, row.customerName),
         sourceUrl: '',
         sample: false,
+        shipDate: normalizeIsoDate(row.toDate) || '',
         group: `${date}|${orderIdentity('woo', row.orderNumber, null, row.customerName)}`,
       });
     }
@@ -1301,6 +1392,7 @@ export function buildOpsFeed(input: {
       orderLabel: '—',
       sourceUrl: '',
       sample: true,
+      shipDate: '',
       group: `${input.today}|rule`,
     });
   }
@@ -1521,6 +1613,8 @@ export function buildOpsPageModel(input: {
   shipOffsetDays?: number;
   horizonDays?: number;
   giftWindowDays?: number;
+  /** Target ship dates for orders referenced by stored events, including ones outside the recent window. */
+  orderShipDates?: Record<number, string>;
 }): OpsPageModel {
   const today = normalizeIsoDate(input.today) || input.today;
   const tomorrow = addCalendarDays(today, 1);
@@ -1594,6 +1688,21 @@ export function buildOpsPageModel(input: {
     });
   }
 
+  const shipById = new Map<number, string>();
+  for (const order of input.wooOrders) {
+    const day = normalizeIsoDate(order.targetShipDate);
+    if (day) shipById.set(order.id, day);
+  }
+  for (const order of input.giftRecent) {
+    const day = normalizeIsoDate(order.targetShipDate);
+    if (day) shipById.set(order.id, day);
+  }
+  for (const [rawId, rawDate] of Object.entries(input.orderShipDates || {})) {
+    const day = normalizeIsoDate(rawDate);
+    const id = Number(rawId);
+    if (day && Number.isInteger(id)) shipById.set(id, day);
+  }
+
   const giftNewIds = new Set<number>();
   for (const event of input.events) {
     if (event.tag === '新訂單' && event.orderId) giftNewIds.add(event.orderId);
@@ -1611,6 +1720,7 @@ export function buildOpsPageModel(input: {
       localUrl: localUrl(event.orderId),
       tone,
       eventTime: event.eventTime || '',
+      shipDate: event.orderId ? shipById.get(event.orderId) || '' : '',
     });
   }
   for (const order of input.giftRecent) {
@@ -1629,6 +1739,7 @@ export function buildOpsPageModel(input: {
       sourceUrl: order.sourceUrl,
       localUrl: localUrl(order.id),
       tone: 'plain',
+      shipDate: shipById.get(order.id) || '',
     });
   }
 

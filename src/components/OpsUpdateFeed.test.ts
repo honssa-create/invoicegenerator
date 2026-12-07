@@ -67,7 +67,9 @@ describe('OpsUpdateFeed', () => {
     expect(html).toContain('color:#1565C0');
     expect(html).toContain('color:#c00');
     expect(html).toContain('font-weight:700');
-    expect(html).toContain('加單 35樽（65→100）（味道確認桂花）');
+    expect(html).toContain('加單 35樽（65→100）');
+    expect(html).toContain('味道確認桂花');
+    expect(html).toContain('color:#5E35B1');
     expect(html).not.toContain('更新咗咩');
   });
 });

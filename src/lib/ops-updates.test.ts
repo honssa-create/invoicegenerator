@@ -7,6 +7,7 @@ import {
   buildWeddingGiftUpdateEvents,
   formatGiftQuantityHeadline,
   opsUpdateTagStyle,
+  presentAddressUpdate,
   presentQuantityChange,
   eventClockTime,
   extractWooWaybill,
@@ -762,9 +763,155 @@ describe('quantity change presentation', () => {
     expect(opsUpdateTagStyle('新訂單').color).toBe('#2E7D32');
     expect(opsUpdateTagStyle('加單').color).toBe('#c00');
     expect(opsUpdateTagStyle('改地址').color).toBe('#1565C0');
-    const colors = ['新訂單', '加單', '改地址', '改期', '要改單'].map((tag) => opsUpdateTagStyle(tag).color);
+    expect(opsUpdateTagStyle('味道確認').color).toBe('#5E35B1');
+    const colors = ['新訂單', '加單', '改地址', '改期', '要改單', '改數量', '味道確認'].map(
+      (tag) => opsUpdateTagStyle(tag).color,
+    );
     expect(new Set(colors).size).toBe(colors.length);
     expect(formatGiftQuantityHeadline({ qty_osmanthus: '1' }, { qty_osmanthus: '1' })).toBe('');
+  });
+});
+
+const ORDER_11986_ADDRESS = [
+  '送貨日: 18/12/2026 4點前 收件人姓名: May 電話: 6922 2997 地址: 九龍塘根德道5號 My Garden',
+  '【📩 即食燕窩回禮 Confirmation】',
+  '📅 日期 The Big Day : 2026年12月18日 (Friday) Parco Chan & Charlene Chow (6713 2613)',
+  '🎀 45ml 即食燕窩回禮 數量: 160樽 包裝: 金色蝴蝶結紗袋包裝 x 160',
+  '味道: 紅棗 x 55, 桂花 x 55, 冰糖 x50',
+  '💰 Special Price 專享優惠: 90天前 | 95 折 | 滿 $3,800 | 95 折 $6,498@$40.61/樽 (原價$45)',
+  '扣減試飲: -$168 總額: $6,330',
+  '收件人 & 送貨地址: 送貨日期: 18/12/2026 4點前 收件人姓名: May 電話: 6922 2997 地址: 九龍塘根德道5號 My Garden',
+].join(' ');
+
+describe('address-only updates and 味道確認', () => {
+  it('shows only the street address for a confirmation dumped into 改地址', () => {
+    const line = presentAddressUpdate(`地址改為：${ORDER_11986_ADDRESS}`);
+    expect(line).toBe('改地址 九龍塘根德道5號 My Garden');
+    expect(line).not.toMatch(/送貨日|May|6922|紅棗|Special|總額|Confirmation|160樽|味道確認/);
+
+    const days = buildOpsFeed({
+      giftRows: [
+        {
+          key: 'addr',
+          source: 'gift',
+          orderId: 11986,
+          orderNumber: '11986',
+          name: 'Parco Chan & Charlene Chow',
+          date: '2026-12-07',
+          tag: '改地址',
+          headline: `地址改為：${ORDER_11986_ADDRESS}`,
+          sourceUrl: 'https://app.clickup.com/t/11986',
+          localUrl: '',
+          tone: 'change',
+          eventTime: '13:01',
+        },
+      ],
+      reschedules: [],
+      today: '2026-12-07',
+      chip: 'gift',
+    });
+    expect(days[0].rows).toHaveLength(1);
+    expect(days[0].rows[0].tags).toEqual(['改地址']);
+    expect(days[0].rows[0].lines.map((row) => row.text)).toEqual(['改地址 九龍塘根德道5號 My Garden']);
+  });
+
+  it('stores a clean address headline and skips a sync that only pasted the same address', () => {
+    const created = buildWeddingGiftUpdateEvents({
+      inserted: false,
+      previousAddress: '舊址',
+      nextAddress: ORDER_11986_ADDRESS,
+    });
+    expect(created.map((event) => event.tag)).toEqual(['改地址']);
+    expect(created[0].headline).toBe('地址改為：九龍塘根德道5號 My Garden');
+    expect(created[0].signature).toContain('Confirmation');
+
+    expect(
+      buildWeddingGiftUpdateEvents({
+        inserted: false,
+        previousAddress: '九龍塘根德道5號 My Garden',
+        nextAddress: ORDER_11986_ADDRESS,
+      }),
+    ).toEqual([]);
+  });
+
+  it('keeps a stated recipient change and drops a date that was only restated as unchanged', () => {
+    const line = presentAddressUpdate(
+      '地址改為：ClubONE 維港皇宴，九龍尖沙咀東麼地道68號帝國中心1樓；收件人改為 Joyce（場地負責人）；送貨日期維持 2026-12-05',
+    );
+    expect(line).toBe('改地址 ClubONE 維港皇宴，九龍尖沙咀東麼地道68號帝國中心1樓；收件人改為 Joyce（場地負責人）');
+    expect(line).not.toContain('維持');
+  });
+
+  it('adds a 味道確認 tag beside 加單, and does not invent one from a flavor breakdown', () => {
+    const days = buildOpsFeed({
+      giftRows: [
+        {
+          key: 'qty',
+          source: 'gift',
+          orderId: 1,
+          orderNumber: '12274',
+          name: 'Ms Leung',
+          date: '2026-12-04',
+          tag: '改數量',
+          headline: '加單 35樽 65→100樽（味道確認桂花）',
+          sourceUrl: '',
+          localUrl: '',
+          tone: 'change',
+          eventTime: '10:00',
+        },
+        {
+          key: 'flavor-only',
+          source: 'gift',
+          orderId: 2,
+          orderNumber: '12265',
+          name: '李小姐',
+          date: '2026-12-04',
+          tag: '要改單',
+          headline: '味道確認桂花×70／紅棗×30；數量仍 100',
+          sourceUrl: '',
+          localUrl: '',
+          tone: 'plain',
+          eventTime: '11:00',
+        },
+        {
+          key: 'mixed',
+          source: 'gift',
+          orderId: 3,
+          orderNumber: '12266',
+          name: 'Wilson',
+          date: '2026-12-04',
+          tag: '要改單',
+          headline:
+            '味道確認桂花×78／紅棗×78；已記尾數／Full Paid；加收件人 Bella Cheung；確認送貨日 1/1/2027（舊 note 12-31，未自動對齊）',
+          sourceUrl: '',
+          localUrl: '',
+          tone: 'plain',
+          eventTime: '12:00',
+        },
+      ],
+      reschedules: [],
+      today: '2026-12-04',
+      chip: 'gift',
+    });
+    const leung = days[0].rows.find((row) => row.orderLabel.includes('Ms Leung'));
+    expect(leung?.tags).toEqual(['加單', '味道確認']);
+    expect(leung?.lines.map((line) => line.text)).toEqual(['加單 35樽（65→100）', '味道確認桂花']);
+    expect(leung?.lines[0].emphasize).toBe(true);
+    expect(leung?.lines[1].emphasize).toBe(false);
+
+    const li = days[0].rows.find((row) => row.orderLabel.includes('李小姐'));
+    expect(li?.tags).toEqual(['味道確認']);
+    expect(li?.lines.map((line) => line.text)).toEqual(['味道確認桂花×70／紅棗×30']);
+
+    const wilson = days[0].rows.find((row) => row.orderLabel.includes('Wilson'));
+    expect(wilson?.tags).toEqual(['味道確認', '要改單']);
+    expect(wilson?.lines.map((line) => line.text)).toEqual([
+      '味道確認桂花×78／紅棗×78',
+      '已記尾數／Full Paid；加收件人 Bella Cheung；確認送貨日 1/1/2027（舊 note 12-31，未自動對齊）',
+    ]);
+
+    const addressOnly = presentAddressUpdate(`地址改為：${ORDER_11986_ADDRESS}`);
+    expect(addressOnly).not.toContain('味道確認');
   });
 });
 

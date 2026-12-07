@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import AppLayout from '@/components/AppLayout';
+import OpsUpdateFeed from '@/components/OpsUpdateFeed';
 import { useAuth } from '@/components/AuthProvider';
 import {
   buildOpsFeed,
@@ -17,15 +18,6 @@ const CHIPS: { id: OpsFeedChip; label: string }[] = [
   { id: 'gift', label: '回禮' },
   { id: 'rule', label: '規則' },
 ];
-
-function SourceLink({ href, label }: { href: string; label: string }) {
-  if (!href) return <span className="text-gray-400">—</span>;
-  return (
-    <a href={href} target="_blank" rel="noreferrer" className="font-medium text-brand-700 hover:underline">
-      {label}
-    </a>
-  );
-}
 
 export default function OpsUpdatesPage() {
   const { isSectionReadOnly } = useAuth();
@@ -174,53 +166,7 @@ export default function OpsUpdatesPage() {
         ) : days.length === 0 ? (
           <p className="px-4 py-6 text-sm text-gray-500 sm:px-5">這個範圍暫無更新。</p>
         ) : (
-          <div>
-            <div className="hidden grid-cols-[4.5rem_5.5rem_11rem_1fr_5rem] gap-3 border-b border-gray-100 px-5 py-2 text-xs font-medium text-gray-400 sm:grid">
-              <span>時間</span>
-              <span>類別</span>
-              <span>單號／客人</span>
-              <span>更新咗咩（前 → 後）</span>
-              <span>ClickUp</span>
-            </div>
-            {days.map((day) => (
-              <div key={day.date}>
-                <div className="bg-gray-50 px-4 py-2 text-sm font-semibold text-gray-900 sm:px-5">{day.heading}</div>
-                {day.rows.map((row) => (
-                  <article key={row.key} className="border-b border-gray-100 px-4 py-3 sm:px-5">
-                    <div className="text-sm sm:grid sm:grid-cols-[4.5rem_5.5rem_11rem_1fr_5rem] sm:items-start sm:gap-3">
-                      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 sm:contents">
-                        <span className="text-gray-700">{row.time || '—'}</span>
-                        <span className={row.changed ? 'font-bold' : 'text-gray-800'} style={row.changed ? { color: '#c00' } : undefined}>
-                          {row.category}
-                        </span>
-                        <span className="font-medium text-gray-900">{row.orderLabel}</span>
-                      </div>
-                      <div className="mt-1 flex items-start justify-between gap-3 sm:contents">
-                        <span>
-                          {row.sample && <span className="mr-2 rounded bg-amber-100 px-1.5 py-0.5 text-xs text-amber-900">示例</span>}
-                          {row.plain ? (
-                            <span className="text-gray-800">{row.plain}</span>
-                          ) : (
-                            <>
-                              {row.changed && row.tag !== '改期' && (
-                                <span className="mr-2 font-bold" style={{ color: '#c00' }}>{row.tag}</span>
-                              )}
-                              <span className="text-gray-400">{row.before || '—'}</span>
-                              <span className="mx-1 text-gray-400">→</span>
-                              <span className="font-bold" style={{ color: '#c00' }}>{row.after || '—'}</span>
-                            </>
-                          )}
-                        </span>
-                        <span className="shrink-0">
-                          {row.category === 'WEDDING' ? <SourceLink href={row.sourceUrl} label="ClickUp" /> : <span className="text-gray-400">—</span>}
-                        </span>
-                      </div>
-                    </div>
-                  </article>
-                ))}
-              </div>
-            ))}
-          </div>
+          <OpsUpdateFeed days={days} />
         )}
       </section>
 

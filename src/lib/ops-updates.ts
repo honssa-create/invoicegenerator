@@ -264,6 +264,70 @@ function canonQty(value: unknown): string {
   return Number.isFinite(n) ? String(n) : s;
 }
 
+function bottleCount(value: unknown): number {
+  const n = Number(String(value ?? '').trim());
+  return Number.isFinite(n) ? n : 0;
+}
+
+/** Whole bottles stay integers; other values keep up to 3 decimal places. */
+function formatBottleCount(n: number): string {
+  if (!Number.isFinite(n)) return '0';
+  const rounded = Math.round(n * 1000) / 1000;
+  if (Object.is(rounded, -0)) return '0';
+  return Number.isInteger(rounded) ? String(rounded) : String(rounded);
+}
+
+/** Client order bottles: 冰糖 + 桂花 + 紅棗. Unchanged flavors still count. */
+export function giftBottleTotal(fields: Record<string, unknown> | null | undefined): number {
+  const bag = fields || {};
+  return GIFT_QTY_FIELDS.reduce((sum, field) => sum + bottleCount(bag[field.key]), 0);
+}
+
+/**
+ * Colleague-facing quantity line for a new sync.
+ * `加單 20樽（60→80）、45g：桂花 50→70` — the parentheses are the order total,
+ * not the single flavor that changed. Size is included only when `bottle_capacity` is set.
+ */
+export function formatGiftQuantityHeadline(
+  previousFields: Record<string, unknown> | null | undefined,
+  nextFields: Record<string, unknown> | null | undefined,
+): string {
+  const prev = previousFields || {};
+  const next = nextFields || {};
+  const beforeTotal = giftBottleTotal(prev);
+  const afterTotal = giftBottleTotal(next);
+  const delta = afterTotal - beforeTotal;
+  const flavorBits: string[] = [];
+  for (const field of GIFT_QTY_FIELDS) {
+    const before = canonQty(prev[field.key]);
+    const after = canonQty(next[field.key]);
+    if (before === after) continue;
+    flavorBits.push(`${field.label} ${before || '0'}→${after || '0'}`);
+  }
+  const beforeCap = String(prev.bottle_capacity ?? '').trim();
+  const afterCap = String(next.bottle_capacity ?? '').trim();
+  const detail: string[] = [];
+  if (beforeCap !== afterCap && (beforeCap || afterCap)) {
+    detail.push(`容量 ${beforeCap || '—'}→${afterCap || '—'}`);
+  }
+  if (flavorBits.length) {
+    const flavors = flavorBits.join('、');
+    const prefix = beforeCap === afterCap ? afterCap : '';
+    detail.push(prefix ? `${prefix}：${flavors}` : flavors);
+  }
+  const breakdown = detail.join('、');
+  if (delta > 0) {
+    const head = `加單 ${formatBottleCount(delta)}樽（${formatBottleCount(beforeTotal)}→${formatBottleCount(afterTotal)}）`;
+    return breakdown ? `${head}、${breakdown}` : head;
+  }
+  if (delta < 0) {
+    const head = `減單 ${formatBottleCount(Math.abs(delta))}樽（${formatBottleCount(beforeTotal)}→${formatBottleCount(afterTotal)}）`;
+    return breakdown ? `${head}、${breakdown}` : head;
+  }
+  if (breakdown) return `改數量 ${breakdown}（總數仍 ${formatBottleCount(afterTotal)}樽）`;
+  return '';
+}
+
 function normAddress(value: string): string {
   return value.replace(/\s+/g, ' ').trim();
 }
@@ -288,17 +352,16 @@ export function buildWeddingGiftUpdateEvents(input: {
   const out: GiftUpdateDraft[] = [];
   const prev = input.previousFields || {};
   const next = input.nextFields || {};
-  const qtyBits: string[] = [];
   const qtySig: string[] = [];
   for (const field of GIFT_QTY_FIELDS) {
     const before = canonQty(prev[field.key]);
     const after = canonQty(next[field.key]);
     if (before === after) continue;
-    qtyBits.push(`${field.label} ${before || '0'}→${after || '0'}樽`);
     qtySig.push(`${field.key}:${after}`);
   }
-  if (qtyBits.length) {
-    out.push({ tag: '改數量', headline: qtyBits.join('、'), signature: qtySig.join('|') });
+  if (qtySig.length) {
+    const headline = formatGiftQuantityHeadline(prev, next);
+    if (headline) out.push({ tag: '改數量', headline, signature: qtySig.join('|') });
   }
   const beforeAddr = normAddress(String(input.previousAddress || ''));
   const afterAddr = normAddress(String(input.nextAddress || ''));
@@ -419,20 +482,61 @@ export interface OpsFeedReschedule {
   createdAt: string;
 }
 
+export interface OpsFeedLine {
+  key: string;
+  time: string;
+  /** Chip label: 新訂單, 加單, 改地址, and the other stored types already on this page. */
+  tag: string;
+  text: string;
+  /** Quantity line: #c00, font-weight 700. */
+  emphasize: boolean;
+}
+
 export interface OpsFeedRow {
   key: string;
   date: string;
+  /** Latest HH:MM, or earliest–latest when this order has more than one clock time that day. */
   time: string;
   category: 'WOO改期' | 'WEDDING' | '規則';
-  tag: string;
-  /** 改數量 / 改地址 stay red. New orders and the sample rule do not. */
-  changed: boolean;
+  /** Distinct tags for the day, in the order the changes are read. */
+  tags: string[];
+  lines: OpsFeedLine[];
   orderLabel: string;
-  before: string;
-  after: string;
-  plain: string;
   sourceUrl: string;
   sample: boolean;
+}
+
+/**
+ * Tag colors for the updates board. 新訂單 / 加單 / 改地址 are the colleague-facing set.
+ * 改期 and 要改單 are already stored event types on this page, so they get a chip too.
+ * 改數量 is the stored type for a bottle decrease (the line itself says 減單).
+ */
+export const OPS_UPDATE_TAG_COLOR: Record<string, string> = {
+  新訂單: '#2E7D32',
+  加單: '#c00',
+  改地址: '#1565C0',
+  改期: '#0F766E',
+  要改單: '#6D4C41',
+  改數量: '#AD1457',
+  規則: '#B45309',
+};
+
+/** Red bold quantity line. Same #c00 / 700 the 加單 chip uses. */
+export const OPS_QUANTITY_TEXT_STYLE = { color: '#c00', fontWeight: 700 } as const;
+
+export function opsUpdateTagStyle(tag: string): { color: string; backgroundColor: string } {
+  const color = OPS_UPDATE_TAG_COLOR[tag] || '#374151';
+  return { color, backgroundColor: hexToRgba(color, 0.12) };
+}
+
+function hexToRgba(hex: string, alpha: number): string {
+  const raw = hex.replace('#', '').trim();
+  const full = raw.length === 3 ? raw.split('').map((ch) => ch + ch).join('') : raw;
+  const r = Number.parseInt(full.slice(0, 2), 16);
+  const g = Number.parseInt(full.slice(2, 4), 16);
+  const b = Number.parseInt(full.slice(4, 6), 16);
+  if (![r, g, b].every((n) => Number.isFinite(n))) return `rgba(55, 65, 81, ${alpha})`;
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
 export interface OpsFeedDay {
@@ -480,21 +584,261 @@ function orderPersonLabel(orderNumber: string, customerName: string): string {
   return name || '—';
 }
 
+/** End of a single clock time or an `earliest–latest` range. Empty stays empty. */
+function feedSortTime(time: string): string {
+  const idx = time.lastIndexOf('–');
+  return (idx >= 0 ? time.slice(idx + 1) : time).trim();
+}
+
 function sortFeedRows(rows: OpsFeedRow[]): OpsFeedRow[] {
   return [...rows].sort((a, b) => {
-    if (a.time !== b.time) {
-      if (!a.time) return 1;
-      if (!b.time) return -1;
-      return a.time < b.time ? 1 : -1;
+    const ta = feedSortTime(a.time);
+    const tb = feedSortTime(b.time);
+    if (ta !== tb) {
+      if (!ta) return 1;
+      if (!tb) return -1;
+      return ta < tb ? 1 : -1;
     }
     return a.key < b.key ? 1 : -1;
   });
 }
 
+export interface QuantityChangeView {
+  /** 加單 when bottles went up. Decreases stay on the stored 改數量 type. */
+  tag: '加單' | '改數量';
+  text: string;
+  emphasize: boolean;
+  /** True only when the line has order-level （before→after） bottle totals. */
+  hasOrderTotal: boolean;
+}
+
+interface QtyArrow {
+  index: number;
+  end: number;
+  flavor: string;
+  before: number;
+  after: number;
+  beforeText: string;
+  afterText: string;
+}
+
+function tidyQtyRemainder(rest: string): string {
+  return rest
+    .replace(/\s+/g, ' ')
+    .replace(/^[、,，;；\s]+/, '')
+    .replace(/[、,，;；\s]+$/, '')
+    .trim();
+}
+
+function findQtyArrows(headline: string): QtyArrow[] {
+  const re = /(?:(冰糖|桂花|紅棗)\s*)?(\d+(?:\.\d+)?)\s*→\s*(\d+(?:\.\d+)?)/g;
+  const hits: QtyArrow[] = [];
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(headline))) {
+    let end = match.index + match[0].length;
+    if (headline.slice(end, end + 1) === '樽') end += 1;
+    hits.push({
+      index: match.index,
+      end,
+      flavor: match[1] || '',
+      before: Number(match[2]),
+      after: Number(match[3]),
+      beforeText: match[2],
+      afterText: match[3],
+    });
+  }
+  return hits;
+}
+
+/**
+ * Turn a stored 改數量 headline into one colleague-facing line.
+ * Order totals are used only when the headline already has them, or when an
+ * unscoped N→M delta matches the stated 加單 / 減單 count. A flavor-only line
+ * such as `桂花 50→70樽` does not invent （50→70） as the order total — unchanged
+ * bottles were never stored on older rows.
+ */
+export function presentQuantityChange(headline: string): QuantityChangeView {
+  const text = headline.trim();
+  if (!text) return { tag: '改數量', text: '改數量', emphasize: true, hasOrderTotal: false };
+
+  const canonical = /^(加單|減單) (\d+(?:\.\d+)?)樽（(\d+(?:\.\d+)?)→(\d+(?:\.\d+)?)）/.exec(text);
+  if (canonical) {
+    return {
+      tag: canonical[1] === '加單' ? '加單' : '改數量',
+      text,
+      emphasize: true,
+      hasOrderTotal: true,
+    };
+  }
+  if (text.startsWith('改數量 ')) {
+    return { tag: '改數量', text, emphasize: true, hasOrderTotal: false };
+  }
+
+  const stated = /(加單|減單)\s*(\d+(?:\.\d+)?)\s*樽/.exec(text);
+  const arrows = findQtyArrows(text);
+  if (stated && stated.index === 0) {
+    const verb = stated[1] === '減單' ? '減單' : '加單';
+    const amount = Number(stated[2]);
+    const expectedDelta = verb === '加單' ? amount : -amount;
+    const totalArrow = arrows.find(
+      (hit) => !hit.flavor && Math.abs(hit.after - hit.before - expectedDelta) < 1e-6,
+    );
+    const head = `${verb} ${formatBottleCount(amount)}樽`;
+    if (totalArrow) {
+      const ranges = [
+        { start: stated.index, end: stated.index + stated[0].length },
+        { start: totalArrow.index, end: totalArrow.end },
+      ].sort((a, b) => b.start - a.start);
+      let rest = text;
+      for (const range of ranges) rest = `${rest.slice(0, range.start)} ${rest.slice(range.end)}`;
+      const note = tidyQtyRemainder(rest);
+      const withTotal = `${head}（${totalArrow.beforeText}→${totalArrow.afterText}）`;
+      const line = !note ? withTotal : note.startsWith('（') || note.startsWith('(') ? `${withTotal}${note}` : `${withTotal}、${note}`;
+      return {
+        tag: verb === '加單' ? '加單' : '改數量',
+        text: line,
+        emphasize: true,
+        hasOrderTotal: true,
+      };
+    }
+    const note = tidyQtyRemainder(text.slice(stated.index + stated[0].length));
+    return {
+      tag: verb === '加單' ? '加單' : '改數量',
+      text: note ? `${head}、${note}` : head,
+      emphasize: true,
+      hasOrderTotal: false,
+    };
+  }
+
+  if (arrows.length && arrows.every((hit) => hit.flavor)) {
+    const delta = arrows.reduce((sum, hit) => sum + (hit.after - hit.before), 0);
+    const bits = arrows.map((hit) => `${hit.flavor} ${hit.beforeText}→${hit.afterText}`).join('、');
+    if (delta > 0) {
+      return { tag: '加單', text: `加單 ${formatBottleCount(delta)}樽、${bits}`, emphasize: true, hasOrderTotal: false };
+    }
+    if (delta < 0) {
+      return {
+        tag: '改數量',
+        text: `減單 ${formatBottleCount(Math.abs(delta))}樽、${bits}`,
+        emphasize: true,
+        hasOrderTotal: false,
+      };
+    }
+    return { tag: '改數量', text: `改數量 ${bits}`, emphasize: true, hasOrderTotal: false };
+  }
+
+  return { tag: '改數量', text, emphasize: true, hasOrderTotal: false };
+}
+
+function presentStoredGiftUpdate(tag: string, headline: string): { tag: string; text: string; emphasize: boolean } {
+  if (tag === '改數量') {
+    const view = presentQuantityChange(headline);
+    return { tag: view.tag, text: view.text, emphasize: view.emphasize };
+  }
+  if (tag === '改地址') {
+    const change = parseGiftChange(tag, headline);
+    if (change.before && change.after) return { tag: '改地址', text: `改地址 ${change.before} → ${change.after}`, emphasize: false };
+    if (change.after) return { tag: '改地址', text: `改地址 ${change.after}`, emphasize: false };
+    return { tag: '改地址', text: headline.trim() || '改地址', emphasize: false };
+  }
+  if (tag === '新訂單') return { tag: '新訂單', text: headline.trim() || '新回禮訂單', emphasize: false };
+  if (tag === '要改單') return { tag: '要改單', text: headline.trim() || '要改單', emphasize: false };
+  const label = tag.trim() || '更新';
+  return { tag: label, text: headline.trim() || label, emphasize: false };
+}
+
+interface FeedDraft {
+  key: string;
+  date: string;
+  time: string;
+  category: OpsFeedRow['category'];
+  tag: string;
+  text: string;
+  emphasize: boolean;
+  orderLabel: string;
+  sourceUrl: string;
+  sample: boolean;
+  group: string;
+}
+
+function orderIdentity(source: 'gift' | 'woo', orderNumber: string, orderId: number | null, name: string): string {
+  const number = String(orderNumber || '').replace(/^#/, '').trim().toLowerCase();
+  if (number) return `${source}:${number}`;
+  if (orderId) return `${source}:id:${orderId}`;
+  const person = String(name || '').trim().toLowerCase();
+  return person ? `${source}:name:${person}` : `${source}:unknown`;
+}
+
+/** One clock, or earliest–latest. Same HH:MM collapses to that time. */
+export function formatFeedTimeRange(times: string[]): string {
+  const unique = Array.from(new Set(times.map((time) => time.trim()).filter(Boolean))).sort();
+  if (unique.length === 0) return '';
+  if (unique.length === 1) return unique[0];
+  return `${unique[0]}–${unique[unique.length - 1]}`;
+}
+
+function compareDrafts(a: FeedDraft, b: FeedDraft): number {
+  const rank = (draft: FeedDraft) => {
+    if (draft.tag === '新訂單' && !draft.time) return '0';
+    if (draft.time) return `1${draft.time}`;
+    return `2${draft.tag}`;
+  };
+  const ra = rank(a);
+  const rb = rank(b);
+  if (ra !== rb) return ra < rb ? -1 : 1;
+  return a.key < b.key ? -1 : 1;
+}
+
+function groupFeedDrafts(drafts: FeedDraft[]): OpsFeedRow[] {
+  const byGroup = new Map<string, FeedDraft[]>();
+  for (const draft of drafts) {
+    const list = byGroup.get(draft.group) || [];
+    list.push(draft);
+    byGroup.set(draft.group, list);
+  }
+  const rows: OpsFeedRow[] = [];
+  for (const [group, items] of Array.from(byGroup.entries())) {
+    const ordered = [...items].sort(compareDrafts);
+    const lines: OpsFeedLine[] = [];
+    const seen = new Set<string>();
+    for (const item of ordered) {
+      const sig = `${item.tag}\n${item.text}`;
+      if (seen.has(sig)) continue;
+      seen.add(sig);
+      lines.push({ key: item.key, time: item.time, tag: item.tag, text: item.text, emphasize: item.emphasize });
+    }
+    const tags: string[] = [];
+    for (const line of lines) {
+      if (!tags.includes(line.tag)) tags.push(line.tag);
+    }
+    const byLatest = [...items].sort((a, b) => {
+      if (a.time !== b.time) {
+        if (!a.time) return 1;
+        if (!b.time) return -1;
+        return a.time < b.time ? 1 : -1;
+      }
+      return a.key < b.key ? 1 : -1;
+    });
+    rows.push({
+      key: group,
+      date: items[0].date,
+      time: formatFeedTimeRange(items.map((item) => item.time)),
+      category: items[0].category,
+      tags,
+      lines,
+      orderLabel: byLatest[0]?.orderLabel || items[0].orderLabel,
+      sourceUrl: byLatest.find((item) => item.sourceUrl)?.sourceUrl || '',
+      sample: items.some((item) => item.sample),
+    });
+  }
+  return rows;
+}
+
 const RULE_SAMPLE_KEY = 'sample-rule';
 
 /**
- * Internal update feed. Gift events and stored Woo reschedules are real rows.
+ * Internal update feed. One row per order per Hong Kong day — same-day writes
+ * for that order stack inside the row. Days are not collapsed across orders.
  * The 規則 chip shows one labeled sample because announcements are not stored.
  */
 export function buildOpsFeed(input: {
@@ -503,24 +847,23 @@ export function buildOpsFeed(input: {
   today: string;
   chip: OpsFeedChip;
 }): OpsFeedDay[] {
-  const rows: OpsFeedRow[] = [];
+  const drafts: FeedDraft[] = [];
   if (input.chip === 'all' || input.chip === 'gift') {
     for (const row of input.giftRows) {
       if (row.source !== 'gift' || !row.date) continue;
-      const change = parseGiftChange(row.tag, row.headline);
-      rows.push({
+      const view = presentStoredGiftUpdate(row.tag, row.headline);
+      drafts.push({
         key: row.key,
         date: row.date,
         time: row.eventTime || '',
         category: 'WEDDING',
-        tag: row.tag,
-        changed: isGiftChangeTag(row.tag),
+        tag: view.tag,
+        text: view.text,
+        emphasize: view.emphasize,
         orderLabel: orderPersonLabel(row.orderNumber, row.name),
-        before: change.before,
-        after: change.after,
-        plain: change.plain,
         sourceUrl: row.sourceUrl,
         sample: false,
+        group: `${row.date}|${orderIdentity('gift', row.orderNumber, row.orderId, row.name)}`,
       });
     }
   }
@@ -529,39 +872,40 @@ export function buildOpsFeed(input: {
       const created = String(row.createdAt || '');
       const date = normalizeIsoDate(created) || normalizeIsoDate(row.toDate);
       if (!date) continue;
-      rows.push({
+      const before = row.fromDate ? formatSlashDate(row.fromDate) : '';
+      const after = row.toDate ? formatSlashDate(row.toDate) : '';
+      drafts.push({
         key: `reschedule-${row.id}`,
         date,
         time: eventClockTime(created),
         category: 'WOO改期',
         tag: '改期',
-        changed: true,
+        text: before || after ? `改期 ${before || '—'} → ${after || '—'}` : '改期',
+        emphasize: false,
         orderLabel: orderPersonLabel(row.orderNumber, row.customerName),
-        before: row.fromDate ? formatSlashDate(row.fromDate) : '',
-        after: row.toDate ? formatSlashDate(row.toDate) : '',
-        plain: '',
         sourceUrl: '',
         sample: false,
+        group: `${date}|${orderIdentity('woo', row.orderNumber, null, row.customerName)}`,
       });
     }
   }
   if (input.chip === 'rule') {
-    rows.push({
+    drafts.push({
       key: RULE_SAMPLE_KEY,
       date: input.today,
       time: '',
       category: '規則',
       tag: '規則',
-      changed: false,
+      text: '示例：規則公告尚未儲存，這行只供看版面',
+      emphasize: false,
       orderLabel: '—',
-      before: '',
-      after: '',
-      plain: '示例：規則公告尚未儲存，這行只供看版面',
       sourceUrl: '',
       sample: true,
+      group: `${input.today}|rule`,
     });
   }
 
+  const rows = groupFeedDrafts(drafts);
   const byDate = new Map<string, OpsFeedRow[]>();
   for (const row of rows) {
     const list = byDate.get(row.date) || [];

@@ -33,6 +33,7 @@ import {
   type PrepCapacity,
   type PrepOrder,
   type PrepOrderType,
+  type PrepPmTurn,
   type PrepScheduleSlot,
   type PrepStatus,
 } from '@/lib/kitchen-prep';
@@ -51,7 +52,14 @@ function flavorDisplay(text: string): string {
   return text.replaceAll('｜', ' · ').replace(/ x(?=\d)/g, ' ×');
 }
 
-function scheduleBadge(slot: PrepScheduleSlot | null | undefined) {
+function scheduleBadge(slot: PrepScheduleSlot | null | undefined, pmTurn?: PrepPmTurn | null) {
+  if (pmTurn === 'PM1' || pmTurn === 'PM2') {
+    return (
+      <span className="inline-flex h-7 min-w-14 items-center justify-center rounded-lg bg-[#ffedd5] px-2.5 text-[13px] font-extrabold tracking-wide text-[#c2410c]">
+        {pmTurn}
+      </span>
+    );
+  }
   if (slot === 'AM') {
     return (
       <span className="inline-flex h-7 min-w-12 items-center justify-center rounded-lg bg-[#dbeafe] px-2.5 text-[13px] font-extrabold tracking-wide text-[#1d4ed8]">
@@ -966,8 +974,8 @@ function KitchenPrepListContent() {
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-gray-200 bg-gray-50 px-4 py-3">
                         <div className="flex items-center gap-2.5 text-base font-extrabold text-gray-900">
-                          {scheduleBadge(group.scheduleSlot)}
-                          <span>{prepSessionCardTitle(group.stewingDate, group.scheduleSlot)}</span>
+                          {scheduleBadge(group.scheduleSlot, group.pmTurn)}
+                          <span>{prepSessionCardTitle(group.stewingDate, group.scheduleSlot, group.pmTurn)}</span>
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
                           <Link

@@ -166,7 +166,7 @@ export default function KitchenAdminPanel({
                 ['products', bi('Products', '產品')],
                 ['bom', bi('Gift-box BOM', '禮盒配方')],
                 ['stew', bi('Stew formulas', '燉製配方')],
-                ['rules', bi('Deduction rules', '扣料規則')],
+                ['rules', bi('Gift-box rules', '禮盒規則')],
               ] as [Tab, string][]
             ).map(([id, label]) => (
               <button
@@ -684,10 +684,16 @@ export default function KitchenAdminPanel({
           )}
 
           {tab === 'rules' && (
-            <DeductionRulesPanel catalog={catalog} onError={onError} onSuccess={onSuccess} />
+            <DeductionRulesPanel
+              catalog={catalog}
+              formulas={formulas}
+              setCatalog={setCatalog}
+              setFormulas={setFormulas}
+              onError={onError}
+              onSuccess={onSuccess}
+            />
           )}
 
-          {tab !== 'rules' && (
           <div className="flex justify-end gap-1.5 pt-1.5 border-t border-gray-100">
             <button
               type="button"
@@ -706,10 +712,9 @@ export default function KitchenAdminPanel({
               onClick={saveWithFlash}
               className="px-2.5 py-1 text-[11px] rounded bg-brand-600 text-white disabled:opacity-40"
             >
-              {bi('Save catalog', '儲存設定')}
+              {tab === 'rules' ? bi('Save gift-box rules', '儲存禮盒規則') : bi('Save catalog', '儲存設定')}
             </button>
           </div>
-          )}
         </div>
       )}
     </div>

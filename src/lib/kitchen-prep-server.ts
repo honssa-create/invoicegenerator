@@ -40,13 +40,19 @@ import {
   type PrepScheduleSlot,
   type StewFormulaMapLike,
 } from './kitchen-prep';
-import { isWeddingGiftOrderType, mapWeddingCapacityToPrep } from './orders';
+import { isWeddingGiftOrderType, mapWeddingCapacityToPrep, orderTypeFromFields } from './orders';
 import { addCalendarDays } from './wedding-gift-confirmation';
 import { logActivity } from './activity';
 import { finishedSku } from './kitchen-bom';
-import { addFinishedFromStewing, resolveKitchenOwnerUserId } from './kitchen-server';
+import {
+  addFinishedFromStewing,
+  applyStewCompleteDeductionRules,
+  ensureSeed,
+  resolveKitchenOwnerUserId,
+} from './kitchen-server';
 import type { KitchenFormulas } from './kitchen-catalog';
 import {
+  loadKitchenCatalog,
   readKitchenCapacityOptions,
   readKitchenPrepDetailContext,
   readKitchenStewFormulas,
@@ -778,11 +784,14 @@ export async function completePrepSession(
     throw new Error('Start stewing for this session before marking it complete');
   }
 
+  const kitchenOwnerId = await resolveKitchenOwnerUserId();
+  const { catalog } = await loadKitchenCatalog(kitchenOwnerId);
+  await ensureSeed(kitchenOwnerId, catalog);
+
   const completedAt = hkNowDateTime();
-  const updated: PrepOrder[] = [];
-  let error: string | undefined;
-  for (const existing of open) {
-    try {
+  const updated = await db.transaction(async () => {
+    const done: PrepOrder[] = [];
+    for (const existing of open) {
       const result = await completePrepProduction(
         existing.id,
         actorUserId,
@@ -793,15 +802,13 @@ export async function completePrepSession(
         },
         { existing, matchExpected: true, completedAt },
       );
-      if (result) updated.push(result.order);
+      if (result) done.push(result.order);
       else skipped.push(existing.id);
-    } catch (e) {
-      error = e instanceof Error ? e.message : 'Failed to complete session';
-      break;
     }
-  }
+    return done;
+  });
 
-  return { updated, skipped, not_found, ...(error ? { error } : {}) };
+  return { updated, skipped, not_found };
 }
 
 export async function updatePrepOrder(
@@ -1106,34 +1113,7 @@ export async function completePrepProduction(
   const rawConsume = sumRawNeedLines(rawGroups);
 
   const splitsJson = splits.length > 0 ? JSON.stringify(splits) : null;
-
-  if (stockLines.length > 0 || rawConsume.length > 0) {
-    const stockResult = await addFinishedFromStewing(kitchenOwnerId, actorUserId, {
-      finishedDeltas: stockLines,
-      rawConsume,
-      prepOrderId: existing.id,
-      prepOrderCode: existing.order_code,
-      remarks,
-    });
-    if (stockResult.error) throw new Error(stockResult.error);
-  }
-
   const completedAt = opts?.completedAt?.trim() || hkNowDateTime();
-  await db
-    .prepare(
-      `UPDATE kitchen_prep_orders SET
-       status = 'completed',
-       expected_yield = ?,
-       actual_yield = ?,
-       completion_remarks = ?,
-       completion_splits_json = ?,
-       completed_at = ?,
-       completed_by = ?,
-       updated_at = datetime('now')
-     WHERE id = ?`
-    )
-    .run(expectedYield, actualYield, remarks, splitsJson, completedAt, operatorName, id);
-
   const activityBody = buildKitchenCompletionActivityBody(
     existing.order_code,
     expectedYield,
@@ -1142,16 +1122,67 @@ export async function completePrepProduction(
     splits
   );
 
-  if (existing.linked_order_id) {
-    await logActivity(
-      'order',
-      existing.linked_order_id,
-      existing.user_id,
-      'activity',
-      operatorName,
-      activityBody
-    );
-  }
+  await db.transaction(async () => {
+    if (stockLines.length > 0 || rawConsume.length > 0) {
+      const stockResult = await addFinishedFromStewing(kitchenOwnerId, actorUserId, {
+        finishedDeltas: stockLines,
+        rawConsume,
+        prepOrderId: existing.id,
+        prepOrderCode: existing.order_code,
+        remarks,
+      });
+      if (stockResult.error) throw new Error(stockResult.error);
+    }
+
+    if (existing.linked_order_id) {
+      const linked = (await db
+        .prepare('SELECT order_type, fields_json FROM orders WHERE id = ?')
+        .get(existing.linked_order_id)) as { order_type: string | null; fields_json: string | null } | undefined;
+      let linkedFields: Record<string, unknown> = {};
+      if (linked?.fields_json) {
+        try {
+          const parsed = JSON.parse(linked.fields_json) as unknown;
+          if (parsed && typeof parsed === 'object') linkedFields = parsed as Record<string, unknown>;
+        } catch {
+          linkedFields = {};
+        }
+      }
+      if (linked?.order_type && !linkedFields.order_type) linkedFields.order_type = linked.order_type;
+      const linkedType = orderTypeFromFields(linkedFields);
+      if (linkedType) {
+        await applyStewCompleteDeductionRules(kitchenOwnerId, actorUserId, {
+          orderId: existing.linked_order_id,
+          orderType: linkedType,
+          stewBottles: actualYield,
+          stewGiftBoxes: 0,
+          prepOrderCode: existing.order_code,
+        });
+      }
+      await logActivity(
+        'order',
+        existing.linked_order_id,
+        existing.user_id,
+        'activity',
+        operatorName,
+        activityBody
+      );
+    }
+
+    await db
+      .prepare(
+        `UPDATE kitchen_prep_orders SET
+         status = 'completed',
+         expected_yield = ?,
+         actual_yield = ?,
+         completion_remarks = ?,
+         completion_splits_json = ?,
+         completed_at = ?,
+         completed_by = ?,
+         updated_at = datetime('now')
+       WHERE id = ?`
+      )
+      .run(expectedYield, actualYield, remarks, splitsJson, completedAt, operatorName, id);
+  });
 
   const order: PrepOrder = {
     ...existing,

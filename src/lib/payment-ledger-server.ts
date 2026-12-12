@@ -308,42 +308,52 @@ async function deleteSourceExcept(
   return result.changes;
 }
 
-async function upsertRow(userId: number, row: PaymentLedgerDraft): Promise<void> {
-  await db
-    .prepare(
-      `INSERT INTO payment_ledger (
-         user_id, dedupe_key, paid_date, amount, order_no, notes, link, attachments_json,
-         clickup_task_id, source, category, payment_method, updated_at
-       ) VALUES (
-         ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-         to_char(NOW() AT TIME ZONE 'Asia/Hong_Kong', 'YYYY-MM-DD HH24:MI:SS')
-       )
-       ON CONFLICT (user_id, dedupe_key) DO UPDATE SET
-         paid_date = EXCLUDED.paid_date,
-         amount = EXCLUDED.amount,
-         order_no = EXCLUDED.order_no,
-         notes = EXCLUDED.notes,
-         link = EXCLUDED.link,
-         attachments_json = EXCLUDED.attachments_json,
-         clickup_task_id = EXCLUDED.clickup_task_id,
-         source = EXCLUDED.source,
-         payment_method = COALESCE(payment_ledger.payment_method, EXCLUDED.payment_method),
-         updated_at = to_char(NOW() AT TIME ZONE 'Asia/Hong_Kong', 'YYYY-MM-DD HH24:MI:SS')`,
-    )
-    .run(
-      userId,
-      row.dedupe_key,
-      row.paid_date,
-      row.amount,
-      row.order_no || null,
-      row.notes || null,
-      row.link || null,
-      JSON.stringify(row.attachments || []),
-      row.clickup_task_id,
-      row.source,
-      row.category || DEFAULT_PAYMENT_LEDGER_CATEGORY,
-      row.payment_method || null,
-    );
+const LEDGER_UPSERT_BATCH = 40;
+
+async function upsertRows(userId: number, rows: PaymentLedgerDraft[]): Promise<void> {
+  for (let i = 0; i < rows.length; i += LEDGER_UPSERT_BATCH) {
+    const chunk = rows.slice(i, i + LEDGER_UPSERT_BATCH);
+    const tuples: string[] = [];
+    const params: unknown[] = [];
+    for (const row of chunk) {
+      tuples.push(
+        `(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, to_char(NOW() AT TIME ZONE 'Asia/Hong_Kong', 'YYYY-MM-DD HH24:MI:SS'))`,
+      );
+      params.push(
+        userId,
+        row.dedupe_key,
+        row.paid_date,
+        row.amount,
+        row.order_no || null,
+        row.notes || null,
+        row.link || null,
+        JSON.stringify(row.attachments || []),
+        row.clickup_task_id,
+        row.source,
+        row.category || DEFAULT_PAYMENT_LEDGER_CATEGORY,
+        row.payment_method || null,
+      );
+    }
+    await db
+      .prepare(
+        `INSERT INTO payment_ledger (
+           user_id, dedupe_key, paid_date, amount, order_no, notes, link, attachments_json,
+           clickup_task_id, source, category, payment_method, updated_at
+         ) VALUES ${tuples.join(', ')}
+         ON CONFLICT (user_id, dedupe_key) DO UPDATE SET
+           paid_date = EXCLUDED.paid_date,
+           amount = EXCLUDED.amount,
+           order_no = EXCLUDED.order_no,
+           notes = EXCLUDED.notes,
+           link = EXCLUDED.link,
+           attachments_json = EXCLUDED.attachments_json,
+           clickup_task_id = EXCLUDED.clickup_task_id,
+           source = EXCLUDED.source,
+           payment_method = COALESCE(payment_ledger.payment_method, EXCLUDED.payment_method),
+           updated_at = to_char(NOW() AT TIME ZONE 'Asia/Hong_Kong', 'YYYY-MM-DD HH24:MI:SS')`,
+      )
+      .run(...params);
+  }
 }
 
 type StoredLedgerRow = {
@@ -526,9 +536,9 @@ export async function saveTaskPaymentRows(
       );
     }
     const toWrite = opts.replaceComments ? rows : installments;
-    for (const row of toWrite) {
-      await upsertRow(userId, row);
-      upserted += 1;
+    if (toWrite.length > 0) {
+      await upsertRows(userId, toWrite);
+      upserted += toWrite.length;
     }
   });
   return { upserted, removed };
@@ -574,14 +584,16 @@ type WalkArgs = {
   now: number;
 };
 
-async function walkTasks(args: WalkArgs): Promise<{ budget: number; page: number; offset: number; finished: boolean }> {
+async function walkTasks(
+  args: WalkArgs,
+): Promise<{ budget: number; page: number; offset: number; finished: boolean; blocked: boolean }> {
   let { page, offset, budget } = args;
   let pageFetches = 0;
   while (budget > 0 && pageFetches < MAX_LIST_PAGES_PER_WALK) {
     pageFetches += 1;
     const dateUpdatedGt = args.since ? String(Math.max(0, Number(args.since) - 60_000)) : undefined;
     const { tasks } = await args.client.listPage(page, dateUpdatedGt ? { date_updated_gt: dateUpdatedGt } : undefined);
-    if (!tasks.length) return { budget, page: 0, offset: 0, finished: true };
+    if (!tasks.length) return { budget, page: 0, offset: 0, finished: true, blocked: false };
     const slice = tasks.slice(offset);
     let index = 0;
     for (const task of slice) {
@@ -612,25 +624,35 @@ async function walkTasks(args: WalkArgs): Promise<{ budget: number; page: number
             args.result,
             `Task ${task.id}: ${err instanceof Error ? err.message : 'comment fetch failed'}`,
           );
+          // Leave the page cursor on this task and do not mark comments checked.
+          return { budget, page, offset: offset + index, finished: false, blocked: true };
         }
       } else {
         index += 1;
         continue;
       }
       const rows = extractPaymentLedgerRows(task, comments || []);
-      const saved = await saveTaskPaymentRows(args.userId, task.id, rows, { replaceComments });
-      args.result.upserted += saved.upserted;
-      args.result.removed += saved.removed;
+      try {
+        const saved = await saveTaskPaymentRows(args.userId, task.id, rows, { replaceComments });
+        args.result.upserted += saved.upserted;
+        args.result.removed += saved.removed;
+      } catch (err) {
+        pushError(
+          args.result,
+          `Task ${task.id}: ${err instanceof Error ? err.message : 'save failed'}`,
+        );
+        return { budget, page, offset: offset + index, finished: false, blocked: true };
+      }
       await rememberTask(args.userId, task, new Date(args.now).toISOString());
       index += 1;
     }
     offset += index;
-    if (offset < tasks.length) return { budget, page, offset, finished: false };
-    if (tasks.length < 100) return { budget, page: 0, offset: 0, finished: true };
+    if (offset < tasks.length) return { budget, page, offset, finished: false, blocked: false };
+    if (tasks.length < 100) return { budget, page: 0, offset: 0, finished: true, blocked: false };
     page += 1;
     offset = 0;
   }
-  return { budget, page, offset, finished: false };
+  return { budget, page, offset, finished: false, blocked: false };
 }
 
 function defaultClient(token: string, listId: string): PaymentLedgerClickUpClient {
@@ -722,7 +744,7 @@ export async function syncPaymentLedger(
         now,
       });
       budget = walked.budget;
-      if (walked.finished) {
+      if (walked.finished && !walked.blocked) {
         await writeState(userId, KEY.watermark, incNext || String(now));
         await clearState(userId, KEY.incSince);
         await clearState(userId, KEY.incNext);
@@ -734,6 +756,7 @@ export async function syncPaymentLedger(
         await writeState(userId, KEY.incNext, incNext || String(now));
         await writeState(userId, KEY.incPage, String(walked.page));
         await writeState(userId, KEY.incOffset, String(walked.offset));
+        if (walked.blocked) incrementalOpen = true;
       }
     }
 
@@ -751,7 +774,7 @@ export async function syncPaymentLedger(
         seen,
         now,
       });
-      if (walked.finished) {
+      if (walked.finished && !walked.blocked) {
         await writeState(userId, KEY.scanPage, '0');
         await writeState(userId, KEY.scanOffset, '0');
         result.cycle_complete = true;
@@ -761,7 +784,8 @@ export async function syncPaymentLedger(
       } else {
         await writeState(userId, KEY.scanPage, String(walked.page));
         await writeState(userId, KEY.scanOffset, String(walked.offset));
-        if (!(await readState(userId, KEY.watermark))) {
+        // A failed comment fetch or save must not start the incremental watermark past that task.
+        if (!walked.blocked && !(await readState(userId, KEY.watermark))) {
           await writeState(userId, KEY.watermark, String(now));
         }
       }

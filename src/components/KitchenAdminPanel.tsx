@@ -26,8 +26,9 @@ import {
 } from '@/lib/kitchen-prep';
 import { useModalUnsavedWarning } from '@/hooks/useUnsavedChangesWarning';
 import { bi } from '@/lib/ui-labels';
+import DeductionRulesPanel from '@/components/DeductionRulesPanel';
 
-type Tab = 'raw' | 'products' | 'bom' | 'stew';
+type Tab = 'raw' | 'products' | 'bom' | 'stew' | 'rules';
 
 /** Shared compact control styles for admin forms */
 const inp = 'border border-gray-200 rounded px-1.5 py-0.5 text-xs bg-white';
@@ -165,6 +166,7 @@ export default function KitchenAdminPanel({
                 ['products', bi('Products', '產品')],
                 ['bom', bi('Gift-box BOM', '禮盒配方')],
                 ['stew', bi('Stew formulas', '燉製配方')],
+                ['rules', bi('Gift-box rules', '禮盒規則')],
               ] as [Tab, string][]
             ).map(([id, label]) => (
               <button
@@ -681,6 +683,17 @@ export default function KitchenAdminPanel({
             </div>
           )}
 
+          {tab === 'rules' && (
+            <DeductionRulesPanel
+              catalog={catalog}
+              formulas={formulas}
+              setCatalog={setCatalog}
+              setFormulas={setFormulas}
+              onError={onError}
+              onSuccess={onSuccess}
+            />
+          )}
+
           <div className="flex justify-end gap-1.5 pt-1.5 border-t border-gray-100">
             <button
               type="button"
@@ -699,7 +712,7 @@ export default function KitchenAdminPanel({
               onClick={saveWithFlash}
               className="px-2.5 py-1 text-[11px] rounded bg-brand-600 text-white disabled:opacity-40"
             >
-              {bi('Save catalog', '儲存設定')}
+              {tab === 'rules' ? bi('Save gift-box rules', '儲存禮盒規則') : bi('Save catalog', '儲存設定')}
             </button>
           </div>
         </div>

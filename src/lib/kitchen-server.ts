@@ -60,6 +60,8 @@ import {
   type NestieeShippingBoxId,
 } from './nestiee-order-demand';
 import { kitchenShortagesFromNeeds, type KitchenShortage } from './kitchen-ship-allocate';
+import { planShipDeductions, planStewDeductions, type PlannedDeduction } from './deduction-rules';
+import { ensureKitchenDeductionRules, listDeductionRules } from './deduction-rules-server';
 import {
   aggregateRawNeedsFromPrepOrders,
   bomRawDisplayLabel,
@@ -382,6 +384,43 @@ function returnGiftNeeds(
   return needs;
 }
 
+const KITCHEN_OPEN_FIELD_KEYS = [
+  'order_type',
+  'nestiee_lines',
+  'bottle_capacity',
+  'qty_rock_sugar',
+  'qty_osmanthus',
+  'qty_red_date',
+  'actual_qty_rock_sugar',
+  'actual_qty_osmanthus',
+  'actual_qty_red_date',
+] as const;
+
+/** jsonb object of the fields the open-order list reads. Not the full fields_json blob. */
+export function kitchenOpenOrderFieldsSql(qtyKeys: string[]): string {
+  const keys: string[] = [...KITCHEN_OPEN_FIELD_KEYS];
+  for (const raw of qtyKeys) {
+    const key = String(raw || '').trim();
+    if (!/^[A-Za-z0-9_]+$/.test(key)) continue;
+    keys.push(key, `${key}_manual`);
+  }
+  const unique = Array.from(new Set(keys));
+  const parts = unique.map((key) => `'${key}', j.fj->'${key}'`).join(', ');
+  return `jsonb_strip_nulls(jsonb_build_object(${parts}))::text`;
+}
+
+export function kitchenOpenOrdersSelectSql(qtyKeys: string[]): string {
+  return `SELECT o.id, o.reference_number, o.po_number, o.name, o.status, o.order_type,
+       ${kitchenOpenOrderFieldsSql(qtyKeys)} AS fields_json
+       FROM orders o
+       LEFT JOIN LATERAL (
+         SELECT CASE
+           WHEN o.fields_json IS NULL OR btrim(o.fields_json) = '' THEN '{}'::jsonb
+           ELSE o.fields_json::jsonb
+         END AS fj
+       ) AS j ON true`;
+}
+
 async function loadOpenOrders(
   userId: number,
   fulfillments: Map<string, number>,
@@ -391,18 +430,18 @@ async function loadOpenOrders(
   shippingDemand: Record<string, number>;
   airColumnCapDemand: Record<string, number>;
 }> {
+  const qtyKeys = catalog.giftBoxTypes.map((g) => g.qtyKey);
   const rows = (await db
     .prepare(
-      `SELECT id, reference_number, po_number, name, status, order_type, fields_json
-       FROM orders
-       WHERE user_id = ?
+      `${kitchenOpenOrdersSelectSql(qtyKeys)}
+       WHERE o.user_id = ?
          AND (
-           order_type IN (?, ?)
-           OR COALESCE(fields_json::jsonb->>'order_type', '') IN (?, ?)
+           o.order_type IN (?, ?)
+           OR COALESCE(j.fj->>'order_type', '') IN (?, ?)
          )
-         AND COALESCE(TRIM(status), '') <> '已寄出 SENT'
-         AND (status IS NULL OR status !~* '\\ySENT\\y')
-       ORDER BY id DESC`
+         AND COALESCE(TRIM(o.status), '') <> '已寄出 SENT'
+         AND (o.status IS NULL OR o.status !~* '\\ySENT\\y')
+       ORDER BY o.id DESC`
     )
     .all(userId, NESTIEE_ORDER_TYPE, WEDDING_GIFT_ORDER_TYPE, NESTIEE_ORDER_TYPE, WEDDING_GIFT_ORDER_TYPE)) as OrderRow[];
 
@@ -1346,51 +1385,46 @@ export async function tryAllocateRemainingForOrder(
   const fields = orderFieldsFromRow(order);
   const ot = orderTypeFromFields(fields) || '';
   const fulfillments = await loadFulfillments(ownerId);
+  await ensureKitchenDeductionRules(ownerId);
+  const rules = (await listDeductionRules(ownerId)).filter(
+    (rule) => rule.active && rule.trigger === 'on_ship' && rule.order_type === ot,
+  );
+  if (rules.length === 0) return { ok: true, allocated: false };
 
-  let kind: 'nestiee' | 'return_gift' | null = null;
-  let needs: KitchenNeedLine[] = [];
-  if (ot === NESTIEE_ORDER_TYPE) {
-    kind = 'nestiee';
-    needs = nestieeNeeds(order, fields, fulfillments, catalog.giftBoxTypes);
-  } else if (ot === WEDDING_GIFT_ORDER_TYPE) {
-    kind = 'return_gift';
-    needs = returnGiftNeeds(order, fields, fulfillments, catalog);
-  } else {
-    return { ok: true, allocated: false };
+  const giftNeeds = nestieeNeeds(order, fields, fulfillments, catalog.giftBoxTypes).map((need) => ({
+    needKey: need.needKey,
+    remaining: need.remaining,
+    label: giftBoxLabel(need.needKey.startsWith('gift:') ? need.needKey.slice(5) : need.label, catalog),
+  }));
+  const bottleNeeds = returnGiftNeeds(order, fields, fulfillments, catalog).map((need) => ({
+    needKey: need.needKey,
+    remaining: need.remaining,
+    label: need.needKey.startsWith('bottle:') ? skuLabel(need.needKey.slice(7), catalog) : need.label,
+  }));
+  const fulfilledByKey: Record<string, number> = {};
+  for (const [key, qty] of Array.from(fulfillments.entries())) {
+    if (key.startsWith(`${orderId}::`)) fulfilledByKey[key.slice(`${orderId}::`.length)] = qty;
   }
-
-  const remaining = needs.filter((n) => n.remaining > 0);
-  if (remaining.length === 0) return { ok: true, allocated: false };
-
-  const stockLines = remaining.map((n) => {
-    let label = n.label;
-    if (n.needKey.startsWith('gift:')) label = giftBoxLabel(n.needKey.slice(5), catalog);
-    else if (n.needKey.startsWith('bottle:')) label = skuLabel(n.needKey.slice(7), catalog);
-    return { needKey: n.needKey, remaining: n.remaining, label };
-  });
+  const planned = planShipDeductions({ rules, giftNeeds, bottleNeeds, fulfilledByKey });
+  if (planned.length === 0) return { ok: true, allocated: false };
 
   const stock = await loadStockMaps(ownerId, catalog);
-  const shortages = kitchenShortagesFromNeeds(stockLines, stock);
-  // Gift boxes may go negative; only block auto-allocate for return-gift bottle shortages.
-  if (kind === 'return_gift' && shortages.length > 0) return { ok: false, shortages };
+  const blocking = planned
+    .filter((line) => line.shortagePolicy === 'block')
+    .map((line) => ({ needKey: line.needKey, remaining: line.stockQty, label: line.label }));
+  const shortages = kitchenShortagesFromNeeds(blocking, stock);
+  if (shortages.length > 0) return { ok: false, shortages };
 
   const giftBoxDeltas: MovementDeltas['giftBoxDeltas'] = [];
   const finishedDeltas: MovementDeltas['finishedDeltas'] = [];
+  const rawDeltas: MovementDeltas['rawDeltas'] = [];
   const fulRows: MovementDeltas['fulfillments'] = [];
   const summaryLines = [`PO# ${order.po_number || orderId}`, 'auto-allocated on ship'];
-
-  for (const n of remaining) {
-    if (kind === 'nestiee' && n.needKey.startsWith('gift:')) {
-      const boxType = n.needKey.slice(5);
-      giftBoxDeltas.push({ boxType, delta: -n.remaining });
-      fulRows.push({ orderId, needKey: n.needKey, qty: n.remaining });
-      summaryLines.push(`−${giftBoxLabel(boxType, catalog)} ${n.remaining}`);
-    } else if (kind === 'return_gift' && n.needKey.startsWith('bottle:')) {
-      const sku = n.needKey.slice(7);
-      finishedDeltas.push({ sku, delta: -n.remaining });
-      fulRows.push({ orderId, needKey: n.needKey, qty: n.remaining });
-      summaryLines.push(`−${skuLabel(sku, catalog)} ${n.remaining}`);
-    }
+  for (const line of planned) {
+    summaryLines.push(`−${line.label} ${line.stockQty}`);
+    fulRows.push({ orderId, needKey: line.needKey, qty: line.fulfillQty });
+    if (line.kind === 'gift_box') giftBoxDeltas.push({ boxType: line.materialKey, delta: -line.stockQty });
+    else if (line.kind === 'finished') finishedDeltas.push({ sku: line.materialKey, delta: -line.stockQty });
   }
 
   if (fulRows.length === 0) return { ok: true, allocated: false };
@@ -1398,11 +1432,13 @@ export async function tryAllocateRemainingForOrder(
   const deltas: MovementDeltas = {
     giftBoxDeltas,
     finishedDeltas,
-    rawDeltas: [],
+    rawDeltas,
     fulfillments: fulRows,
   };
   const summary = summaryLines.join('\n');
-  const action: KitchenAction = kind === 'nestiee' ? 'allocate_gift_box' : 'make_return_gift';
+  const action: KitchenAction = finishedDeltas.length > 0 && giftBoxDeltas.length === 0
+    ? 'make_return_gift'
+    : 'allocate_gift_box';
 
   await db.transaction(async () => {
     await applyDeltas(ownerId, deltas, catalog);
@@ -1410,6 +1446,161 @@ export async function tryAllocateRemainingForOrder(
   });
 
   return { ok: true, allocated: true, summary };
+}
+
+function plannedToDeltas(orderId: number, planned: PlannedDeduction[]): MovementDeltas {
+  const deltas: MovementDeltas = {
+    giftBoxDeltas: [],
+    finishedDeltas: [],
+    rawDeltas: [],
+    fulfillments: [],
+  };
+  for (const line of planned) {
+    deltas.fulfillments.push({ orderId, needKey: line.needKey, qty: line.fulfillQty });
+    if (line.kind === 'gift_box') deltas.giftBoxDeltas.push({ boxType: line.materialKey, delta: -line.stockQty });
+    else if (line.kind === 'finished') deltas.finishedDeltas.push({ sku: line.materialKey, delta: -line.stockQty });
+    else deltas.rawDeltas.push({ name: line.materialKey, delta: -line.stockQty });
+  }
+  return deltas;
+}
+
+/**
+ * Extra deduction rules that fire when stewing completes.
+ * Recipe raw is already consumed by the stew formula. These rules are additional
+ * and only run for a linked sales order. They do not run when an order is saved.
+ */
+export async function applyStewCompleteDeductionRules(
+  ownerId: number,
+  actorId: number,
+  input: {
+    orderId: number;
+    orderType: string;
+    stewBottles: number;
+    stewGiftBoxes: number;
+    prepOrderCode?: string | null;
+  },
+): Promise<void> {
+  await ensureKitchenDeductionRules(ownerId);
+  const rules = (await listDeductionRules(ownerId)).filter(
+    (rule) => rule.active && rule.trigger === 'on_stew_complete' && rule.order_type === input.orderType,
+  );
+  if (rules.length === 0) return;
+  const fulfillments = await loadFulfillments(ownerId);
+  const fulfilledByKey: Record<string, number> = {};
+  for (const [key, qty] of Array.from(fulfillments.entries())) {
+    if (key.startsWith(`${input.orderId}::`)) fulfilledByKey[key.slice(`${input.orderId}::`.length)] = qty;
+  }
+  const planned = planStewDeductions({
+    rules,
+    stewBottles: input.stewBottles,
+    stewGiftBoxes: input.stewGiftBoxes,
+    fulfilledByKey,
+  });
+  if (planned.length === 0) return;
+  const { catalog } = await loadKitchenCatalog(ownerId);
+  const blocking = planned.filter((line) => line.shortagePolicy === 'block');
+  for (const line of blocking) {
+    const row =
+      line.kind === 'gift_box'
+        ? ((await db
+            .prepare('SELECT quantity AS qty FROM kitchen_gift_boxes WHERE user_id = ? AND box_type = ?')
+            .get(ownerId, line.materialKey)) as { qty: number } | undefined)
+        : line.kind === 'finished'
+          ? ((await db
+              .prepare('SELECT quantity AS qty FROM kitchen_finished WHERE user_id = ? AND sku = ?')
+              .get(ownerId, line.materialKey)) as { qty: number } | undefined)
+          : ((await db
+              .prepare('SELECT total_stock AS qty FROM kitchen_raw WHERE user_id = ? AND name = ?')
+              .get(ownerId, line.materialKey)) as { qty: number } | undefined);
+    const have = Number(row?.qty) || 0;
+    if (have < line.stockQty) {
+      throw new Error(`Not enough ${line.label} (${line.stockQty} needed, ${have} on hand)`);
+    }
+  }
+  const deltas = plannedToDeltas(input.orderId, planned);
+  const summary = [
+    input.prepOrderCode || `Order ${input.orderId}`,
+    'deduction rule on stew complete',
+    ...planned.map((line) => `−${line.label} ${line.stockQty}`),
+  ].join('\n');
+  await db.transaction(async () => {
+    await applyDeltas(ownerId, deltas, catalog);
+    await insertMovement(ownerId, actorId, 'adjust_stock', { summary, deltas }, input.orderId);
+  });
+}
+
+export type DeductionPreviewLine = {
+  when: string;
+  material: string;
+  quantity: number;
+  shortagePolicy: string;
+};
+
+/** Read-only. Does not change stock. */
+export async function previewOrderDeduction(ownerId: number, orderId: number): Promise<{
+  orderId: number;
+  orderType: string;
+  poNumber: string;
+  lines: DeductionPreviewLine[];
+} | null> {
+  const { catalog } = await loadKitchenCatalog(ownerId);
+  const order = (await db
+    .prepare('SELECT id, po_number, order_type, fields_json FROM orders WHERE id = ? AND user_id = ?')
+    .get(orderId, ownerId)) as OrderRow | undefined;
+  if (!order) return null;
+  const fields = orderFieldsFromRow(order);
+  const ot = orderTypeFromFields(fields) || '';
+  const fulfillments = await loadFulfillments(ownerId);
+  await ensureKitchenDeductionRules(ownerId);
+  const rules = (await listDeductionRules(ownerId)).filter((rule) => rule.active && rule.order_type === ot);
+  const giftNeeds = nestieeNeeds(order, fields, fulfillments, catalog.giftBoxTypes).map((need) => ({
+    needKey: need.needKey,
+    remaining: need.remaining,
+    label: need.needKey.startsWith('gift:') ? giftBoxLabel(need.needKey.slice(5), catalog) : need.label,
+  }));
+  const bottleNeeds = returnGiftNeeds(order, fields, fulfillments, catalog).map((need) => ({
+    needKey: need.needKey,
+    remaining: need.remaining,
+    label: need.needKey.startsWith('bottle:') ? skuLabel(need.needKey.slice(7), catalog) : need.label,
+  }));
+  const fulfilledByKey: Record<string, number> = {};
+  for (const [key, qty] of Array.from(fulfillments.entries())) {
+    if (key.startsWith(`${orderId}::`)) fulfilledByKey[key.slice(`${orderId}::`.length)] = qty;
+  }
+  const ship = planShipDeductions({
+    rules: rules.filter((rule) => rule.trigger === 'on_ship'),
+    giftNeeds,
+    bottleNeeds,
+    fulfilledByKey,
+  });
+  const bottles = bottleNeeds.reduce((sum, need) => sum + Math.max(0, Math.floor(need.remaining)), 0);
+  const boxes = giftNeeds.reduce((sum, need) => sum + Math.max(0, Math.floor(need.remaining)), 0);
+  const stew = planStewDeductions({
+    rules: rules.filter((rule) => rule.trigger === 'on_stew_complete'),
+    stewBottles: bottles,
+    stewGiftBoxes: boxes,
+    fulfilledByKey,
+  });
+  const lines: DeductionPreviewLine[] = [
+    ...ship.map((line) => ({
+      when: 'on_ship',
+      material: line.label,
+      quantity: line.stockQty,
+      shortagePolicy: line.shortagePolicy,
+    })),
+    ...stew.map((line) => ({
+      when: 'on_stew_complete',
+      material: line.label,
+      quantity: line.stockQty,
+      shortagePolicy: line.shortagePolicy,
+    })),
+  ];
+  return {
+    orderId,
+    orderType: ot,
+    poNumber: order.po_number?.trim() || '',
+    lines,
+  };
 }
 
 export async function restockRaw(

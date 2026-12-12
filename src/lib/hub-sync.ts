@@ -10,7 +10,7 @@ import {
   listHubCronOwnerUserIds,
 } from './hub-server';
 import { getQuickBooksCredentials, getClickUpCredentials, clickupConfigured } from './integration-settings-server';
-import { fetchClickUpListTasks, clickUpMsToDateYmd } from './clickup';
+import { fetchClickUpListTasks, fetchClickUpTask, clickUpMsToDateYmd, ClickUpApiError, type ClickUpTask } from './clickup';
 import { mapClickUpTaskToUpsert } from './clickup-map';
 import { ensurePrepFromWeddingOrder } from './kitchen-prep-server';
 import {
@@ -42,9 +42,23 @@ import {
   catchupSyncStoreKey,
   shouldSkipSettledHubOrderSync,
 } from './hub-sync-perf';
+import {
+  clickUpIncrementalDateUpdatedGt,
+  hubRetryStoreKey,
+  mergeRetryFirst,
+  nextRetryIds,
+  parseRetryIds,
+  writeHubSyncBatches,
+} from './hub-sync-batch';
+import type { HubOrderUpsertInput } from './hub-server';
 
 /** Re-fetch Woo orders modified within this many days before last sync (overlap). */
 export const HUB_WOO_SYNC_MODIFIED_OVERLAP_DAYS = 7;
+
+type WooUpsert = (
+  userId: number,
+  input: HubOrderUpsertInput,
+) => Promise<{ id: number; inserted: boolean; system_order_no: string }>;
 
 /**
  * Nestiee cron always re-fetches orders created in this window (by date_created) and merges
@@ -94,20 +108,21 @@ async function fetchWooOrdersForIncrementalSync(
   userId: number,
   store: WooStoreConfig,
   lastSync: string | null,
+  fetchOrders: typeof fetchWooOrders = fetchWooOrders,
 ): Promise<{ orders: WooOrder[]; ranCreatedCatchup: boolean }> {
   if (!lastSync) {
-    return { orders: await fetchWooOrders(store, {}), ranCreatedCatchup: false };
+    return { orders: await fetchOrders(store, {}), ranCreatedCatchup: false };
   }
 
   const modifiedAfter = subtractDaysFromIsoTimestamp(lastSync, HUB_WOO_SYNC_MODIFIED_OVERLAP_DAYS);
-  const modifiedOrders = await fetchWooOrders(store, { modifiedAfter });
+  const modifiedOrders = await fetchOrders(store, { modifiedAfter });
 
   let merged = modifiedOrders;
 
   if (store.platform === 'nestiee' && NESTIEE_WOO_RECENT_CREATED_SYNC_DAYS > 0) {
     const recentRange = rollingHubImportDateRange(NESTIEE_WOO_RECENT_CREATED_SYNC_DAYS);
     const bounds = wooOrderCreatedBounds(recentRange);
-    const recentCreated = await fetchWooOrders(store, {
+    const recentCreated = await fetchOrders(store, {
       createdAfter: bounds.after,
       createdBefore: bounds.before,
       dateRange: recentRange,
@@ -126,7 +141,7 @@ async function fetchWooOrdersForIncrementalSync(
 
   const catchupRange = rollingHubImportDateRange(NESTIEE_WOO_CREATED_CATCHUP_DAYS);
   const bounds = wooOrderCreatedBounds(catchupRange);
-  const createdOrders = await fetchWooOrders(store, {
+  const createdOrders = await fetchOrders(store, {
     createdAfter: bounds.after,
     createdBefore: bounds.before,
     dateRange: catchupRange,
@@ -137,10 +152,30 @@ async function fetchWooOrdersForIncrementalSync(
   };
 }
 
+export type WooSyncDeps = {
+  fetchOrders?: typeof fetchWooOrders;
+  fetchOrderById?: typeof fetchWooOrderById;
+  upsertOrder?: WooUpsert;
+};
+
+async function readRetryIds(userId: number, provider: string, storeKey: string): Promise<string[]> {
+  return parseRetryIds(await getSyncState(userId, provider, hubRetryStoreKey(storeKey)));
+}
+
+async function writeRetryIds(
+  userId: number,
+  provider: string,
+  storeKey: string,
+  ids: string[],
+): Promise<void> {
+  await setSyncState(userId, provider, hubRetryStoreKey(storeKey), JSON.stringify(ids));
+}
+
 export async function syncWooStore(
   userId: number,
   store: WooStoreConfig,
-  dateRange?: HubImportDateRange
+  dateRange?: HubImportDateRange,
+  deps?: WooSyncDeps,
 ): Promise<HubSyncResult> {
   const result: HubSyncResult = {
     platform: store.platform,
@@ -153,18 +188,20 @@ export async function syncWooStore(
   };
 
   const lastSync = await getSyncState(userId, 'woocommerce', store.platform);
+  const fetchOrders = deps?.fetchOrders ?? fetchWooOrders;
+  const fetchOrderById = deps?.fetchOrderById ?? fetchWooOrderById;
   let orders: WooOrder[];
   let ranCreatedCatchup = false;
   try {
     if (dateRange) {
       const bounds = wooOrderCreatedBounds(dateRange);
-      orders = await fetchWooOrders(store, {
+      orders = await fetchOrders(store, {
         createdAfter: bounds.after,
         createdBefore: bounds.before,
         dateRange,
       });
     } else {
-      const fetched = await fetchWooOrdersForIncrementalSync(userId, store, lastSync);
+      const fetched = await fetchWooOrdersForIncrementalSync(userId, store, lastSync, fetchOrders);
       orders = fetched.orders;
       ranCreatedCatchup = fetched.ranCreatedCatchup;
     }
@@ -173,7 +210,28 @@ export async function syncWooStore(
     return result;
   }
 
-  return await ingestWooOrders(userId, store.platform, orders, dateRange, { ranCreatedCatchup });
+  // A failed source id is loaded by id even when it is outside the modified window.
+  if (!dateRange) {
+    const priorRetry = await readRetryIds(userId, 'woocommerce', store.platform);
+    for (const id of priorRetry) {
+      const numeric = Number(id);
+      if (!Number.isFinite(numeric) || numeric <= 0) continue;
+      try {
+        orders.push(await fetchOrderById(store, numeric));
+      } catch (err) {
+        result.errors.push(
+          `Order ${id}: ${err instanceof Error ? err.message : 'fetch failed'}`,
+        );
+        return result;
+      }
+    }
+    orders = dedupeWooOrdersById(orders);
+  }
+
+  return await ingestWooOrders(userId, store.platform, orders, dateRange, {
+    ranCreatedCatchup,
+    upsertOrder: deps?.upsertOrder,
+  });
 }
 
 export async function ingestWooOrders(
@@ -181,7 +239,7 @@ export async function ingestWooOrders(
   platform: WooStoreConfig['platform'],
   orders: WooOrder[],
   dateRange?: HubImportDateRange,
-  opts?: { ranCreatedCatchup?: boolean },
+  opts?: { ranCreatedCatchup?: boolean; upsertOrder?: WooUpsert },
 ): Promise<HubSyncResult> {
   const result: HubSyncResult = {
     platform,
@@ -211,56 +269,88 @@ export async function ingestWooOrders(
     platform,
     rows.map((o) => String(o.id)),
   );
+  const upsertOrder = opts?.upsertOrder ?? upsertHubOrder;
+  const toWrite: WooOrder[] = [];
+  const intentionallySkipped: string[] = [];
+  for (const order of rows) {
+    const status =
+      platform === 'nestiee'
+        ? mapNestieeWooStatus(order.status)
+        : platform === 'cupmoka'
+          ? mapCupmokaWooStatus(order.status)
+          : mapWooStatus(order.status);
+    if (!status) {
+      result.skipped += 1;
+      intentionallySkipped.push(String(order.id));
+      continue;
+    }
+    const existingStatus = existingStatuses.get(String(order.id));
+    if (shouldSkipSettledHubOrderSync(platform, existingStatus, status)) {
+      result.skipped += 1;
+      intentionallySkipped.push(String(order.id));
+      continue;
+    }
+    toWrite.push(order);
+  }
 
-  await db.transaction(async () => {
-    for (const order of rows) {
-      try {
-        const status =
-          platform === 'nestiee'
-            ? mapNestieeWooStatus(order.status)
-            : platform === 'cupmoka'
-              ? mapCupmokaWooStatus(order.status)
-              : mapWooStatus(order.status);
-        if (!status) {
-          result.skipped += 1;
-          continue;
-        }
-        const existingStatus = existingStatuses.get(String(order.id));
-        if (shouldSkipSettledHubOrderSync(platform, existingStatus, status)) {
-          result.skipped += 1;
-          continue;
-        }
-        const upsert = await upsertHubOrder(userId, {
-          source_platform: platform,
-          original_order_id: String(order.id),
-          customer_name: wooCustomerName(order),
-          total_amount: Number(order.total) || 0,
-          status,
-          created_at: order.date_created.replace('T', ' ').slice(0, 19),
-          customer_email: order.billing?.email || null,
-          phone: order.billing?.phone || null,
-          shipping_address: wooShippingAddress(order),
-          billing_address: wooBillingAddress(order),
-          company_name: wooCompanyName(order),
-          description: wooOrderDescription(order),
-          notes: order.customer_note?.trim() || null,
-          external_po_number: order.number,
-          raw_payload: order as unknown as Record<string, unknown>,
-        });
-        if (upsert.inserted) result.inserted += 1;
-        else result.updated += 1;
-      } catch (err) {
-        result.skipped += 1;
-        result.errors.push(`Order ${order.id}: ${err instanceof Error ? err.message : 'upsert failed'}`);
-      }
-    }
-    if (!dateRange) {
-      await setSyncState(userId, 'woocommerce', platform, syncedAt);
-      if (opts?.ranCreatedCatchup) {
-        await setSyncState(userId, 'woocommerce', catchupSyncStoreKey(platform), syncedAt);
-      }
-    }
+  const written = new Map<string, boolean>();
+  const outcome = await writeHubSyncBatches({
+    items: toWrite,
+    idOf: (order) => String(order.id),
+    transaction: (fn) => db.transaction(fn),
+    write: async (order) => {
+      const status =
+        platform === 'nestiee'
+          ? mapNestieeWooStatus(order.status)
+          : platform === 'cupmoka'
+            ? mapCupmokaWooStatus(order.status)
+            : mapWooStatus(order.status);
+      if (!status) return;
+      const upsert = await upsertOrder(userId, {
+        source_platform: platform,
+        original_order_id: String(order.id),
+        customer_name: wooCustomerName(order),
+        total_amount: Number(order.total) || 0,
+        status,
+        created_at: order.date_created.replace('T', ' ').slice(0, 19),
+        customer_email: order.billing?.email || null,
+        phone: order.billing?.phone || null,
+        shipping_address: wooShippingAddress(order),
+        billing_address: wooBillingAddress(order),
+        company_name: wooCompanyName(order),
+        description: wooOrderDescription(order),
+        notes: order.customer_note?.trim() || null,
+        external_po_number: order.number,
+        raw_payload: order as unknown as Record<string, unknown>,
+      });
+      written.set(String(order.id), upsert.inserted);
+    },
   });
+
+  for (const id of outcome.succeededIds) {
+    if (written.get(id)) result.inserted += 1;
+    else result.updated += 1;
+  }
+  if (outcome.failedId) {
+    result.skipped += 1;
+    result.errors.push(`Order ${outcome.failedId}: ${outcome.error || 'upsert failed'}`);
+  }
+
+  const priorRetry = await readRetryIds(userId, 'woocommerce', platform);
+  const nextRetry = nextRetryIds(
+    priorRetry,
+    [...outcome.succeededIds, ...intentionallySkipped],
+    outcome.failedId,
+  );
+  await writeRetryIds(userId, 'woocommerce', platform, nextRetry);
+
+  // Cursor stays put when any row failed, and when this is a dated manual import.
+  if (!dateRange && !outcome.failedId) {
+    await setSyncState(userId, 'woocommerce', platform, syncedAt);
+    if (opts?.ranCreatedCatchup) {
+      await setSyncState(userId, 'woocommerce', catchupSyncStoreKey(platform), syncedAt);
+    }
+  }
   return result;
 }
 
@@ -299,9 +389,20 @@ export async function syncAllWooStores(userId: number, dateRange?: HubImportDate
   return results;
 }
 
+export type ClickUpSyncDeps = {
+  credentials?: { api_token: string; list_id: string };
+  fetchTasks?: typeof fetchClickUpListTasks;
+  fetchTask?: typeof fetchClickUpTask;
+  upsertOrder?: WooUpsert;
+  ensurePrep?: (userId: number, orderId: number) => Promise<unknown>;
+};
+
+const CLICKUP_TASK_STORE = 'tasks';
+
 export async function syncClickUpTasks(
   userId: number,
   dateRange?: HubImportDateRange,
+  deps?: ClickUpSyncDeps,
 ): Promise<HubSyncResult> {
   const result: HubSyncResult = {
     platform: 'clickup',
@@ -313,30 +414,53 @@ export async function syncClickUpTasks(
     errors: [],
   };
 
-  if (!(await clickupConfigured(userId))) {
+  const creds = deps?.credentials ?? (await getClickUpCredentials(userId));
+  if (!deps?.credentials && !(await clickupConfigured(userId))) {
     result.errors.push('ClickUp is not configured. Add API token and List ID in Settings → Integrations.');
     return result;
   }
 
-  const creds = await getClickUpCredentials(userId);
-  const lastSync = await getSyncState(userId, 'clickup', 'tasks');
-  const dateUpdatedGt = lastSync
-    ? String(
-        Date.parse(lastSync.includes('T') ? lastSync : `${lastSync.replace(' ', 'T')}Z`) || '',
-      ) || undefined
-    : undefined;
+  const fetchTasks = deps?.fetchTasks ?? fetchClickUpListTasks;
+  const fetchTask = deps?.fetchTask ?? fetchClickUpTask;
+  const upsertOrder = deps?.upsertOrder ?? upsertHubOrder;
+  const ensurePrep = deps?.ensurePrep ?? ensurePrepFromWeddingOrder;
+  const lastSync = await getSyncState(userId, 'clickup', CLICKUP_TASK_STORE);
+  const priorRetry = await readRetryIds(userId, 'clickup', CLICKUP_TASK_STORE);
 
-  let tasks;
+  let retryTasks: ClickUpTask[] = [];
+  const goneIds: string[] = [];
+  if (!dateRange && priorRetry.length > 0) {
+    for (const id of priorRetry) {
+      try {
+        retryTasks.push(await fetchTask(creds.api_token, id));
+      } catch (err) {
+        if (err instanceof ClickUpApiError && err.status === 404) {
+          goneIds.push(id);
+          continue;
+        }
+        result.errors.push(err instanceof Error ? err.message : 'ClickUp fetch failed');
+        const kept = nextRetryIds(priorRetry, goneIds, null);
+        await writeRetryIds(userId, 'clickup', CLICKUP_TASK_STORE, kept);
+        return result;
+      }
+    }
+  }
+
+  let windowTasks: ClickUpTask[];
   try {
-    tasks = await fetchClickUpListTasks(creds, {
+    windowTasks = await fetchTasks(creds, {
       include_closed: true,
-      date_updated_gt: dateRange ? undefined : dateUpdatedGt,
+      date_updated_gt: dateRange ? undefined : clickUpIncrementalDateUpdatedGt(lastSync),
     });
   } catch (err) {
     result.errors.push(err instanceof Error ? err.message : 'ClickUp fetch failed');
+    if (goneIds.length > 0) {
+      await writeRetryIds(userId, 'clickup', CLICKUP_TASK_STORE, nextRetryIds(priorRetry, goneIds, null));
+    }
     return result;
   }
 
+  let tasks = mergeRetryFirst(retryTasks, windowTasks, (task) => task.id);
   if (dateRange) {
     tasks = tasks.filter((t) => {
       const created = clickUpMsToDateYmd(t.date_created);
@@ -347,26 +471,41 @@ export async function syncClickUpTasks(
 
   result.fetched = tasks.length;
   const syncedAt = new Date().toISOString();
-
-  for (const task of tasks) {
-    try {
-      const upsertInput = mapClickUpTaskToUpsert(task);
-      const upsert = await upsertHubOrder(userId, upsertInput);
-      if (upsert.inserted) result.inserted += 1;
-      else result.updated += 1;
+  const written = new Map<string, boolean>();
+  const outcome = await writeHubSyncBatches({
+    items: tasks,
+    idOf: (task) => task.id,
+    transaction: (fn) => db.transaction(fn),
+    write: async (task) => {
+      const upsert = await upsertOrder(userId, mapClickUpTaskToUpsert(task));
+      written.set(task.id, upsert.inserted);
       try {
-        await ensurePrepFromWeddingOrder(userId, upsert.id);
+        await ensurePrep(userId, upsert.id);
       } catch {
-        // Prep can be caught up later.
+        // Prep can be caught up later. A prep miss must not skip the order.
       }
-    } catch (err) {
-      result.skipped += 1;
-      result.errors.push(`Task ${task.id}: ${err instanceof Error ? err.message : 'upsert failed'}`);
-    }
+    },
+  });
+
+  for (const id of outcome.succeededIds) {
+    if (written.get(id)) result.inserted += 1;
+    else result.updated += 1;
+  }
+  if (outcome.failedId) {
+    result.skipped += 1;
+    result.errors.push(`Task ${outcome.failedId}: ${outcome.error || 'upsert failed'}`);
   }
 
-  if (!dateRange) {
-    await setSyncState(userId, 'clickup', 'tasks', syncedAt);
+  const nextRetry = nextRetryIds(
+    priorRetry,
+    [...outcome.succeededIds, ...goneIds],
+    outcome.failedId,
+  );
+  await writeRetryIds(userId, 'clickup', CLICKUP_TASK_STORE, nextRetry);
+
+  // A failed task keeps the previous cursor, including when that task is never updated again.
+  if (!dateRange && !outcome.failedId) {
+    await setSyncState(userId, 'clickup', CLICKUP_TASK_STORE, syncedAt);
   }
 
   return result;

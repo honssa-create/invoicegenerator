@@ -128,6 +128,20 @@ export const GIFT_BOX_BOMS: Record<string, BomLine[]> = {
   ],
 };
 
+/** Same BomLine the Gift-box BOM tab stores. Capacity and flavor stay one sku. */
+export function finishedBomLine(capacity: string, flavor: string, qty: number): BomLine {
+  return { kind: 'finished', sku: finishedSku(capacity as KitchenCapacity, flavor as KitchenFlavor), qty };
+}
+
+/** Write one box's lines into the existing giftBoxBoms map. Does not copy them elsewhere. */
+export function replaceGiftBoxBom(
+  boms: Record<string, BomLine[]>,
+  boxId: string,
+  lines: BomLine[],
+): Record<string, BomLine[]> {
+  return { ...boms, [boxId]: lines };
+}
+
 export function bomLineKey(line: BomLine): string {
   return line.kind === 'finished' ? `finished:${line.sku}` : `raw:${line.name}`;
 }

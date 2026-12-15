@@ -12,6 +12,8 @@ import { tryAllocateKitchenOnShipTransition } from '@/lib/kitchen-server';
 import { CONFLICT_MESSAGE, timestampsMatch } from '@/lib/concurrency';
 import { trySyncCustomerFromOrderRecord } from '@/lib/customer-server';
 import { cleanupReplacedOrderPaymentReceipts } from '@/lib/stored-file-cleanup';
+import { storedReceiptDate } from '@/lib/ship-dashboards';
+import { recordWooShipChanges } from '@/lib/ship-dashboards-server';
 
 const CLIENT_SYNC_CORE_KEYS = ['name', 'phone', 'customer_email', 'shipping_address'] as const;
 const CLIENT_SYNC_FIELD_KEYS = ['company_name', 'order_type'] as const;
@@ -65,12 +67,21 @@ export async function PATCH(request: Request, { params }: { params: { id: string
   const ownerId = await getDataOwnerId(session);
 
   const existing = await db
-    .prepare('SELECT reference_number, status, fields_json, updated_at FROM orders WHERE id = ? AND user_id = ?')
+    .prepare(
+      `SELECT reference_number, status, fields_json, updated_at, source_platform, po_number, name,
+              shipping_address, original_order_id
+       FROM orders WHERE id = ? AND user_id = ?`,
+    )
     .get(params.id, ownerId) as {
     reference_number: string;
     status: string;
     fields_json: string;
     updated_at: string;
+    source_platform: string | null;
+    po_number: string | null;
+    name: string | null;
+    shipping_address: string | null;
+    original_order_id: string | null;
   } | undefined;
   if (!existing) return NextResponse.json({ error: 'Order not found' }, { status: 404 });
 
@@ -246,6 +257,33 @@ export async function PATCH(request: Request, { params }: { params: { id: string
           session.name,
           `auto-allocated kitchen stock on ship`,
         );
+      }
+    }
+
+    if (setClauses.length && existing.source_platform === 'nestiee') {
+      let previousFields: Record<string, unknown> = {};
+      try {
+        previousFields = existing.fields_json ? JSON.parse(existing.fields_json) : {};
+      } catch {
+        previousFields = {};
+      }
+      const nextFields = mergedFields || previousFields;
+      const nextAddress =
+        'shipping_address' in core
+          ? String(core.shipping_address || '').trim()
+          : String(existing.shipping_address || '');
+      try {
+        await recordWooShipChanges(ownerId, {
+          orderId: Number(params.id),
+          orderNumber: String(existing.po_number || existing.original_order_id || params.id),
+          customerName: String(existing.name || ''),
+          previousAddress: existing.shipping_address || '',
+          nextAddress,
+          previousReceiptDate: storedReceiptDate(previousFields),
+          nextReceiptDate: storedReceiptDate(nextFields),
+        });
+      } catch {
+        // The order save already succeeded. A missed change line can be recorded on the next edit.
       }
     }
 

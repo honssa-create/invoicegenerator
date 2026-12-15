@@ -60,6 +60,7 @@ import {
   type NestieeShippingBoxId,
 } from './nestiee-order-demand';
 import { kitchenShortagesFromNeeds, type KitchenShortage } from './kitchen-ship-allocate';
+import { parseShippingBoxStockUpdates } from './shipping-box-inventory';
 import { planShipDeductions, planStewDeductions, type PlannedDeduction } from './deduction-rules';
 import { ensureKitchenDeductionRules, listDeductionRules } from './deduction-rules-server';
 import {
@@ -1770,6 +1771,80 @@ export async function adjustStock(
   });
 
   return { state: await getKitchenMutationState(ownerId, { isAdmin: true, catalogBundle: bundle }) };
+}
+
+/**
+ * Admin: set absolute stock for the listed shipping outer boxes.
+ * Boxes omitted from `updates` are not changed and are not deleted.
+ * Need and shortfall are not stored; shortfall stays max(need − stock, 0).
+ */
+export async function adjustShippingBoxStocks(
+  ownerId: number,
+  actorId: number,
+  isAdmin: boolean,
+  updatesInput: unknown,
+): Promise<{
+  error?: string;
+  state?: KitchenState;
+  applied?: { boxId: string; from: number; to: number }[];
+}> {
+  if (!isAdmin) return { error: 'Only admin can adjust stock' };
+  const parsed = parseShippingBoxStockUpdates(updatesInput);
+  if (!parsed.ok) return { error: parsed.error };
+
+  const bundle = await loadKitchenCatalog(ownerId);
+  const { catalog } = bundle;
+  await ensureSeed(ownerId, catalog);
+  const stock = await loadStockMaps(ownerId, catalog);
+
+  const applied: { boxId: string; label: string; from: number; to: number }[] = [];
+  for (const update of parsed.updates) {
+    const from = stock.shippingBoxes[update.boxId] || 0;
+    if (from === update.quantity) continue;
+    const slot = NESTIEE_SHIPPING_BOX_SLOTS.find((candidate) => candidate.id === update.boxId);
+    applied.push({
+      boxId: update.boxId,
+      label: slot ? shippingBoxDisplayLabel(slot) : update.boxId,
+      from,
+      to: update.quantity,
+    });
+  }
+
+  if (applied.length === 0) {
+    return {
+      state: await getKitchenMutationState(ownerId, { isAdmin: true, catalogBundle: bundle }),
+      applied: [],
+    };
+  }
+
+  const deltas: MovementDeltas = {
+    giftBoxDeltas: [],
+    finishedDeltas: [],
+    rawDeltas: [],
+    fulfillments: [],
+  };
+  const summary = ['物流外箱庫存匯入', ...applied.map((row) => `${row.label}: ${row.from} → ${row.to}`)].join('\n');
+
+  await db.transaction(async () => {
+    for (const row of applied) {
+      await ensureShippingBoxRow(ownerId, row.boxId);
+      await db
+        .prepare('UPDATE kitchen_shipping_boxes SET quantity = ? WHERE user_id = ? AND box_id = ?')
+        .run(row.to, ownerId, row.boxId);
+    }
+    await insertMovement(
+      ownerId,
+      actorId,
+      'adjust_stock',
+      { summary, deltas, kind: 'shipping_box', updates: applied },
+      null,
+    );
+  });
+
+  return {
+    state: await getKitchenMutationState(ownerId, { isAdmin: true, catalogBundle: bundle }),
+    applied: applied.map(({ boxId, from, to }) => ({ boxId, from, to })),
+  };
 }
 
 /** Add finished bottles + consume raw from Kitchen Prep 完成燉製. */

@@ -30,6 +30,8 @@ type KitchenWidgetsPanelProps = {
   /** Parent kitchen page bundles widgets in bootstrap; skip duplicate fetch until resolved. */
   waitForBootstrap?: boolean;
   initialPayload?: KitchenWidgetsPayload | null;
+  /** Increment after shipping-box stock changes so the used-box stock column stays in sync. */
+  refreshKey?: number;
 };
 
 function applyWidgetsPayload(
@@ -54,6 +56,7 @@ function applyWidgetsPayload(
 export default function KitchenWidgetsPanel({
   waitForBootstrap = false,
   initialPayload = null,
+  refreshKey = 0,
 }: KitchenWidgetsPanelProps) {
   const [dateStart, setDateStart] = useState('');
   const [dateEnd, setDateEnd] = useState('');
@@ -66,6 +69,7 @@ export default function KitchenWidgetsPanel({
 
   const bootstrapHandled = useRef(false);
   const skipNextFilterFetch = useRef(false);
+  const seenRefreshKey = useRef(refreshKey);
 
   const applyPayload = useCallback((d: KitchenWidgetsPayload) => {
     applyWidgetsPayload(d, {
@@ -116,6 +120,13 @@ export default function KitchenWidgetsPanel({
     }
     void load();
   }, [dateStart, dateEnd, dateFilterType, load, waitForBootstrap]);
+
+  useEffect(() => {
+    if (seenRefreshKey.current === refreshKey) return;
+    seenRefreshKey.current = refreshKey;
+    if (waitForBootstrap || !bootstrapHandled.current) return;
+    void load();
+  }, [refreshKey, load, waitForBootstrap]);
 
   const hasDateFilter = Boolean(dateStart || dateEnd);
 

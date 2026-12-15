@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import AppLayout from '@/components/AppLayout';
 import KitchenAdminPanel from '@/components/KitchenAdminPanel';
+import KitchenShippingBoxInventory from '@/components/KitchenShippingBoxInventory';
 import KitchenWidgetsPanel from '@/components/KitchenWidgetsPanel';
 import {
   peekKitchenBootstrapLiteCache,
@@ -213,6 +214,7 @@ function KitchenPageContent() {
   const [ordersExpanded, setOrdersExpanded] = useState(false);
   const [historyExpanded, setHistoryExpanded] = useState(false);
   const [inventoryLoading, setInventoryLoading] = useState(false);
+  const [shippingStockRevision, setShippingStockRevision] = useState(0);
   const [packagingDateStart, setPackagingDateStart] = useState('');
   const [packagingDateEnd, setPackagingDateEnd] = useState('');
   const [packagingDateFilterType, setPackagingDateFilterType] =
@@ -498,6 +500,9 @@ function KitchenPageContent() {
       }
       applyKitchenState(data.state);
       closeAdjustStock();
+      if (adjustStock.kind === 'shipping_box') {
+        setShippingStockRevision((revision) => revision + 1);
+      }
       flash(bi('Stock adjusted', '庫存已調整'));
     } finally {
       setBusy(false);
@@ -1116,7 +1121,7 @@ function KitchenPageContent() {
         />
       )}
 
-      <KitchenWidgetsPanel />
+      <KitchenWidgetsPanel refreshKey={shippingStockRevision} />
 
       {/* Inventory — expanded by default */}
       <div className="mb-6 rounded-xl border border-gray-200 bg-white overflow-hidden">
@@ -1129,7 +1134,7 @@ function KitchenPageContent() {
           <div>
             <h2 className="font-semibold text-gray-900">{bi('Inventory', '庫存')}</h2>
             <p className="text-sm text-gray-500 mt-0.5">
-              {bi('Gift boxes · finished bottles · raw materials', '禮盒 · 成品樽 · 原料')}
+              {bi('Gift boxes · shipping boxes · finished bottles · raw materials', '禮盒 · 物流外箱 · 成品樽 · 原料')}
             </p>
           </div>
           <span className="text-gray-400 text-lg shrink-0" aria-hidden>
@@ -1161,6 +1166,26 @@ function KitchenPageContent() {
           </div>
         );
       })()}
+      <KitchenShippingBoxInventory
+        boxes={state.shippingBoxes ?? []}
+        isAdmin={state.isAdmin}
+        busy={busy}
+        onAdjust={(box) =>
+          openAdjustStock({
+            kind: 'shipping_box',
+            key: box.boxId,
+            label: box.label,
+            current: box.quantity,
+          })
+        }
+        onImported={(next) => {
+          applyKitchenState(next);
+          setShippingStockRevision((revision) => revision + 1);
+        }}
+        onError={(message) => flash(message, 'error')}
+        onSuccess={(message) => flash(message, 'success')}
+        onBusy={setBusy}
+      />
       <div className="grid lg:grid-cols-3 gap-6">
         <div className="bg-white rounded-xl border border-gray-200 p-5">
           <h2 className="font-semibold text-gray-900 mb-3">{bi('Gift boxes', '禮盒庫存')}</h2>
@@ -1235,7 +1260,7 @@ function KitchenPageContent() {
 
         <div className="bg-white rounded-xl border border-gray-200 p-5 lg:col-span-1">
           <h2 className="font-semibold text-gray-900 mb-3">
-            {bi('Finished bottles / Boxes', '成品樽 / Boxes 紙箱')}
+            {bi('Finished bottles', '成品樽')}
           </h2>
           <p className="text-xs text-gray-500 mb-2">
             {bi(
@@ -1319,51 +1344,6 @@ function KitchenPageContent() {
                   </tr>
                   );
                 })}
-                {(state.shippingBoxes ?? []).length > 0 && (
-                  <>
-                    <tr aria-hidden="true">
-                      <td colSpan={state.isAdmin ? 4 : 3} className="p-0 h-0 border-t-2 border-gray-300" />
-                    </tr>
-                    <tr>
-                      <td
-                        colSpan={state.isAdmin ? 4 : 3}
-                        className="py-2 text-xs font-semibold uppercase tracking-wide text-gray-500"
-                      >
-                        {bi('Shipping outer boxes', '物流外箱')}
-                      </td>
-                    </tr>
-                    {(state.shippingBoxes ?? []).map((box) => {
-                      const have = box.quantity;
-                      const needed = box.needed;
-                      return (
-                        <tr key={box.boxId} className="border-b border-gray-50 bg-gray-50/50">
-                          <td className="py-2 pr-2">{box.label}</td>
-                          <td className="py-2 pr-2 text-right font-medium">{have}</td>
-                          <td className={`py-2 text-right ${shortfall(have, needed)}`}>{needed}</td>
-                          {state.isAdmin && (
-                            <td className="py-2 text-right">
-                              <button
-                                type="button"
-                                disabled={busy}
-                                onClick={() =>
-                                  openAdjustStock({
-                                    kind: 'shipping_box',
-                                    key: box.boxId,
-                                    label: box.label,
-                                    current: box.quantity,
-                                  })
-                                }
-                                className="text-xs text-brand-600 hover:underline disabled:opacity-40"
-                              >
-                                設定
-                              </button>
-                            </td>
-                          )}
-                        </tr>
-                      );
-                    })}
-                  </>
-                )}
                 {(state.airColumnCaps ?? []).length > 0 && (
                   <>
                     <tr aria-hidden="true">

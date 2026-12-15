@@ -9,6 +9,7 @@ import {
   type NestieeDateFilterType,
   type NestieeUsedShippingBoxesSummary,
 } from '@/lib/nestiee-order-demand';
+import { shippingBoxShortfall } from '@/lib/shipping-box-inventory';
 import { tapProps } from '@/lib/tap-action';
 import { FILTER, bi } from '@/lib/ui-labels';
 
@@ -89,7 +90,7 @@ export default function KitchenUsedShippingBoxes(props: KitchenUsedShippingBoxes
     const inv = inventoryById.get(slot.id);
     const stock = inv?.quantity ?? 0;
     const needed = inv?.needed ?? 0;
-    const shortfall = Math.max(0, needed - stock);
+    const shortfall = shippingBoxShortfall(stock, needed);
     return {
       id: slot.id,
       label: shippingBoxDisplayLabel(slot),
@@ -227,8 +228,8 @@ export default function KitchenUsedShippingBoxes(props: KitchenUsedShippingBoxes
 
       <p className="text-xs text-gray-500 mt-3">
         {bi(
-          'Need counts processing Nestiee orders. Shortfall = Need − Stock. Adjust stock under Inventory → Boxes.',
-          '「需要」為處理中燕窩訂單所需外箱；尚欠 = 需要 − 庫存。庫存可在「庫存 → Boxes 紙箱」設定。',
+          'Need counts processing Nestiee orders. Shortfall = max(Need − Stock, 0). Adjust stock under Inventory → Shipping outer boxes.',
+          '「需要」為處理中燕窩訂單所需外箱；尚欠 = max(需要 − 庫存, 0)。庫存可在「庫存 → 物流外箱」設定。',
         )}
       </p>
 

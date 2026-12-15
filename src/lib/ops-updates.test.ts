@@ -57,15 +57,14 @@ function woo(partial: Partial<OpsSourceOrder> & Pick<OpsSourceOrder, 'id' | 'tar
 }
 
 describe('target ship date', () => {
-  it('defaults to delivery date minus 1 day, not arrival minus 2', () => {
-    expect(OPS_TARGET_SHIP_OFFSET_DAYS).toBe(1);
-    const resolved = resolveTargetShipDate(
-      { client_delivery_date: '2026-12-15' },
-      null,
-    );
-    expect(resolved.deliveryDate).toBe('2026-12-15');
-    expect(resolved.targetShipDate).toBe('2026-12-14');
-    expect(resolved.targetShipDate).not.toBe('2026-12-13');
+  it('marks the delivery date itself, not delivery minus 1 and not arrival minus 2', () => {
+    expect(OPS_TARGET_SHIP_OFFSET_DAYS).toBe(0);
+    const resolved = resolveTargetShipDate({ client_delivery_date: '2026-12-16' }, null);
+    expect(resolved.deliveryDate).toBe('2026-12-16');
+    expect(resolved.targetShipDate).toBe('2026-12-16');
+    expect(resolved.overridden).toBe(false);
+    expect(resolved.targetShipDate).not.toBe('2026-12-15');
+    expect(resolved.targetShipDate).not.toBe('2026-12-14');
   });
 
   it('honours a different offset when the caller passes one', () => {
@@ -81,6 +80,113 @@ describe('target ship date', () => {
     expect(resolved.overridden).toBe(true);
     expect(resolved.deliveryDate).toBe('2026-12-15');
     expect(resolved.targetShipDate).toBe('2026-12-18');
+  });
+});
+
+describe('今日送貨 and 明日送貨 on 2026-12-15', () => {
+  const today = '2026-12-15';
+
+  function marked(fields: Record<string, unknown>, dueColumn?: string | null) {
+    const resolved = resolveTargetShipDate(fields, dueColumn);
+    return { ...resolved, window: opsShipWindow(resolved.targetShipDate, today) };
+  }
+
+  it('leaves #11985 and stored #12327 off 今日送貨 when delivery is 2026-12-16', () => {
+    const marjorie = marked(
+      { client_delivery_date: '2026-12-16', due_date: '2026-12-16' },
+      '2026-12-16',
+    );
+    const natalie = marked({ due_date: '2026-12-16' }, '2026-12-16');
+    expect(marjorie.deliveryDate).toBe('2026-12-16');
+    expect(marjorie.targetShipDate).toBe('2026-12-16');
+    expect(marjorie.window).toBe('tomorrow');
+    expect(natalie.targetShipDate).toBe('2026-12-16');
+    expect(natalie.window).toBe('tomorrow');
+  });
+
+  it('marks delivery today as 今日送貨 and delivery tomorrow as 明日送貨', () => {
+    expect(marked({ client_delivery_date: '2026-12-15' }, null).window).toBe('today');
+    expect(marked({ due_date: '2026-12-16' }, null).window).toBe('tomorrow');
+    expect(marked({ client_delivery_date: '2026-12-17' }, null).window).toBe('');
+  });
+
+  it('keeps a staff ops_target_ship_date for wedding and online orders', () => {
+    const wedding = marked(
+      { client_delivery_date: '2026-12-18', ops_target_ship_date: '2026-12-15' },
+      '2026-12-18',
+    );
+    const online = marked({ due_date: '2026-12-20', ops_target_ship_date: '2026-12-16' }, '2026-12-20');
+    expect(wedding.overridden).toBe(true);
+    expect(wedding.window).toBe('today');
+    expect(online.overridden).toBe(true);
+    expect(online.targetShipDate).toBe('2026-12-16');
+    expect(online.window).toBe('tomorrow');
+  });
+
+  it('filters and counts wedding rows and online 今日要寄 from the delivery date', () => {
+    const gifts = [
+      { id: 11985, number: '11985', name: 'Marjorie & Marchi wong', delivery: '2026-12-16' },
+      { id: 12327, number: '12327', name: 'Natalie Wong', delivery: '2026-12-16' },
+      { id: 1, number: '13001', name: 'Today Guest', delivery: '2026-12-15' },
+    ];
+    const onlineShip = resolveTargetShipDate({ due_date: '2026-12-16' }, '2026-12-16');
+    const page = buildOpsPageModel({
+      wooOrders: [
+        woo({
+          id: 50,
+          orderNumber: '9001',
+          name: 'Online Guest',
+          deliveryDate: onlineShip.deliveryDate,
+          targetShipDate: onlineShip.targetShipDate,
+          status: 'processing',
+        }),
+      ],
+      giftRecent: [],
+      events: gifts.map((row, index) => ({
+        id: index + 1,
+        orderId: row.id,
+        tag: '新訂單',
+        orderNumber: row.number,
+        customerName: row.name,
+        eventDate: '2026-12-14',
+        headline: '新回禮訂單',
+        sourceUrl: '',
+      })),
+      today,
+      hour: 10,
+      month: { year: 2026, month: 12 },
+      nestieeConfigured: true,
+      clickupConfigured: true,
+      orderShipDates: Object.fromEntries(
+        gifts.map((row) => [
+          row.id,
+          resolveTargetShipDate(
+            { client_delivery_date: row.delivery, due_date: row.delivery },
+            row.delivery,
+          ).targetShipDate,
+        ]),
+      ),
+    });
+
+    expect(page.board.find((row) => row.orderNumber === '9001')?.tag).toBe('明日要寄');
+    expect(page.board.some((row) => row.orderNumber === '9001' && row.tag === '今日要寄')).toBe(false);
+
+    const days = buildOpsFeed({
+      giftRows: page.board.filter((row) => row.source === 'gift'),
+      reschedules: [],
+      today,
+      chip: 'all',
+    });
+    expect(opsShipFocusCounts(days, today)).toEqual({ today: 1, tomorrow: 2 });
+    expect(filterOpsFeed(days, { ship: ['today'], today }).flatMap((day) => day.rows).map((row) => row.orderLabel)).toEqual([
+      '#13001 Today Guest',
+    ]);
+    expect(
+      filterOpsFeed(days, { ship: ['tomorrow'], today })
+        .flatMap((day) => day.rows)
+        .map((row) => row.orderLabel)
+        .sort(),
+    ).toEqual(['#11985 Marjorie & Marchi wong', '#12327 Natalie Wong']);
   });
 });
 

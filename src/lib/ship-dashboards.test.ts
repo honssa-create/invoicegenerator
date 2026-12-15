@@ -9,7 +9,9 @@ import {
   buildWooShipDays,
   compareWeddingWithWoo,
   isWooProcessingStatus,
+  latestReceiptDateChangesByOrder,
   partitionWooChanges,
+  receiptDateChangeForRow,
   storedReceiptDate,
   visibleWooChanges,
   wooChangePreviewStart,
@@ -17,6 +19,7 @@ import {
   type ShipChange,
   type WeddingOrderSide,
   type WooShipOrderInput,
+  type WooShipRow,
 } from './ship-dashboards';
 
 const TODAY = '2026-12-15';
@@ -260,6 +263,155 @@ describe('wedding ClickUp vs WooCommerce mismatches', () => {
     expect(board.undated[0].mismatches[0].code).toBe('missing_woo');
     expect(board.mismatchCount).toBe(2);
     expect(board.days.flatMap((day) => day.rows).map((row) => row.orderId)).not.toContain(4);
+  });
+});
+
+function shipRow(partial: Partial<WooShipRow> & Pick<WooShipRow, 'orderId'>): WooShipRow {
+  return {
+    orderNumber: String(partial.orderId),
+    name: '客人',
+    status: 'processing',
+    statusLabel: '處理中',
+    shipDate: '2026-12-17',
+    receiptDate: '2026-12-18',
+    address: '',
+    localUrl: `/orders/${partial.orderId}`,
+    sourceUrl: '',
+    ...partial,
+  };
+}
+
+describe('待寄出 receipt-date row mark', () => {
+  it('keeps the ship offsets and maps a 改收貨日期 headline onto its order', () => {
+    expect(OPS_TARGET_SHIP_OFFSET_DAYS).toBe(0);
+    expect(WOO_SHIP_OFFSET_DAYS).toBe(1);
+
+    const index = latestReceiptDateChangesByOrder([
+      change({
+        id: 'woo-9',
+        eventDate: '2026-12-14',
+        kind: 'delivery_date',
+        tag: '改收貨日期',
+        orderId: 1096,
+        orderNumber: '12455',
+        headline: '改收貨日期：2026-12-21 → 2026-12-18',
+      }),
+    ]);
+    expect(receiptDateChangeForRow(shipRow({ orderId: 1096, orderNumber: '12455' }), index)).toEqual({
+      changeId: 'woo-9',
+      eventDate: '2026-12-14',
+      fromDate: '2026-12-21',
+      toDate: '2026-12-18',
+    });
+  });
+
+  it('keeps the newest receipt-date change when one order has two', () => {
+    const index = latestReceiptDateChangesByOrder([
+      change({
+        id: 'woo-2',
+        eventDate: '2026-12-14',
+        kind: 'delivery_date',
+        tag: '改收貨日期',
+        orderId: 1096,
+        headline: '改收貨日期：2026-12-21 → 2026-12-18',
+      }),
+      change({
+        id: 'woo-10',
+        eventDate: '2026-12-15',
+        kind: 'delivery_date',
+        tag: '改收貨日期',
+        orderId: 1096,
+        headline: '改收貨日期：2026-12-18 → 2026-12-19',
+      }),
+      change({
+        id: 'woo-3',
+        eventDate: '2026-12-15',
+        kind: 'delivery_date',
+        tag: '改收貨日期',
+        orderId: 50,
+        headline: '改收貨日期：2026-12-01 → 2026-12-02',
+      }),
+      change({
+        id: 'woo-4',
+        eventDate: '2026-12-15',
+        kind: 'delivery_date',
+        tag: '改收貨日期',
+        orderId: 50,
+        headline: '改收貨日期：2026-12-02 → 2026-12-03',
+      }),
+    ]);
+    expect(receiptDateChangeForRow(shipRow({ orderId: 1096 }), index)?.toDate).toBe('2026-12-19');
+    expect(receiptDateChangeForRow(shipRow({ orderId: 1096 }), index)?.changeId).toBe('woo-10');
+    expect(receiptDateChangeForRow(shipRow({ orderId: 50 }), index)?.changeId).toBe('woo-4');
+  });
+
+  it('ignores staff 改期 and address-only changes', () => {
+    const index = latestReceiptDateChangesByOrder([
+      change({
+        id: 'reschedule-1',
+        eventDate: '2026-12-14',
+        kind: 'ship_date',
+        tag: '改期',
+        orderId: 1096,
+        headline: '改期 2026-12-21 → 2026-12-18',
+      }),
+      change({
+        id: 'woo-addr',
+        eventDate: '2026-12-15',
+        kind: 'address',
+        tag: '改地址',
+        orderId: 1096,
+        headline: '改地址：舊址 → 新址',
+      }),
+      change({
+        id: 'woo-fill',
+        eventDate: '2026-12-15',
+        kind: 'address',
+        tag: '地址更新',
+        orderId: 8,
+        headline: '地址更新：新址',
+      }),
+    ]);
+    expect(receiptDateChangeForRow(shipRow({ orderId: 1096 }), index)).toBeNull();
+    expect(receiptDateChangeForRow(shipRow({ orderId: 8 }), index)).toBeNull();
+    expect(index.byOrderId.size).toBe(0);
+    expect(index.byOrderNumber.size).toBe(0);
+  });
+
+  it('matches a receipt-date row that has no order id by order number', () => {
+    const index = latestReceiptDateChangesByOrder([
+      change({
+        id: 'woo-1',
+        eventDate: '2026-12-14',
+        kind: 'delivery_date',
+        tag: '改收貨日期',
+        orderId: null,
+        orderNumber: '#12455',
+        headline: '改收貨日期：空白 → 2026-12-18',
+      }),
+    ]);
+    expect(receiptDateChangeForRow(shipRow({ orderId: 1096, orderNumber: '12455' }), index)).toMatchObject({
+      fromDate: '',
+      toDate: '2026-12-18',
+    });
+    expect(receiptDateChangeForRow(shipRow({ orderId: 1, orderNumber: '999' }), index)).toBeNull();
+  });
+
+  it('still marks a row when the change is older than the 3-day preview', () => {
+    const old = change({
+      id: 'woo-old',
+      eventDate: '2026-11-01',
+      kind: 'delivery_date',
+      tag: '改收貨日期',
+      orderId: 1096,
+      headline: '改收貨日期：2026-12-21 → 2026-12-18',
+    });
+    const parts = partitionWooChanges([old], TODAY);
+    expect(parts.recent).toEqual([]);
+    expect(parts.older.map((row) => row.id)).toEqual(['woo-old']);
+    expect(receiptDateChangeForRow(shipRow({ orderId: 1096 }), latestReceiptDateChangesByOrder([old]))?.eventDate).toBe(
+      '2026-11-01',
+    );
   });
 });
 

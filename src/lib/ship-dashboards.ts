@@ -264,6 +264,67 @@ export function visibleWooChanges(
   };
 }
 
+/** Latest recorded 改收貨日期 for one order, shown on its 待寄出 row. */
+export interface WooRowDateChange {
+  changeId: string;
+  eventDate: string;
+  fromDate: string;
+  toDate: string;
+}
+
+const RECEIPT_DATE_HEADLINE = /^改收貨日期：\s*(.*?)\s*→\s*(.*?)\s*$/;
+
+function shownReceiptDate(value: string): string {
+  const text = value.trim();
+  return !text || text === '空白' ? '' : text;
+}
+
+/**
+ * Newest 改收貨日期 per order.
+ * Only source='woo' receipt-date rows count (kind `delivery_date`, tag `改收貨日期`).
+ * Staff 改期 rows (kind `ship_date`, from ops_reschedule_log) and address rows are ignored.
+ * Matched by order id. A row with no order id falls back to the order number.
+ * The 3-day 近期更新 window does not apply: an older recorded change still marks the row.
+ */
+export function latestReceiptDateChangesByOrder(changes: ShipChange[]): {
+  byOrderId: Map<number, WooRowDateChange>;
+  byOrderNumber: Map<string, WooRowDateChange>;
+} {
+  const byOrderId = new Map<number, WooRowDateChange>();
+  const byOrderNumber = new Map<string, WooRowDateChange>();
+  const sorted = changes
+    .filter((change) => change.kind === 'delivery_date' && change.tag === '改收貨日期')
+    .sort(changeSort);
+  for (const change of sorted) {
+    const match = RECEIPT_DATE_HEADLINE.exec(change.headline || '');
+    if (!match) continue;
+    const mark: WooRowDateChange = {
+      changeId: change.id,
+      eventDate: change.eventDate,
+      fromDate: shownReceiptDate(match[1]),
+      toDate: shownReceiptDate(match[2]),
+    };
+    if (change.orderId != null) {
+      if (!byOrderId.has(change.orderId)) byOrderId.set(change.orderId, mark);
+      continue;
+    }
+    const key = comparableOrderNumber(change.orderNumber);
+    if (key && !byOrderNumber.has(key)) byOrderNumber.set(key, mark);
+  }
+  return { byOrderId, byOrderNumber };
+}
+
+export function receiptDateChangeForRow(
+  row: Pick<WooShipRow, 'orderId' | 'orderNumber'>,
+  index: ReturnType<typeof latestReceiptDateChangesByOrder>,
+): WooRowDateChange | null {
+  return (
+    index.byOrderId.get(row.orderId) ||
+    index.byOrderNumber.get(comparableOrderNumber(row.orderNumber)) ||
+    null
+  );
+}
+
 export interface WeddingOrderSide {
   orderId: number;
   orderNumber: string;

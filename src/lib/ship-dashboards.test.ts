@@ -7,6 +7,7 @@ import {
   buildWeddingShipBoard,
   buildWooShipChangeDrafts,
   buildWooShipDays,
+  filterWooShipBoard,
   compareWeddingWithWoo,
   isWooProcessingStatus,
   latestReceiptDateChangesByOrder,
@@ -106,6 +107,82 @@ describe('Woo processing filter', () => {
     expect(board.days[1].rows.map((row) => row.orderNumber)).toEqual(['100', '200']);
     expect(board.undated.map((row) => row.orderNumber)).toEqual(['300']);
     expect(board.undated[0].shipDate).toBe('');
+  });
+
+  it('leaves wedding Woo statuses out of 未有收貨日期 and keeps a dated one on its ship day', () => {
+    const undated = Array.from({ length: 9 }, (_, index) =>
+      wooOrder({
+        id: index + 1,
+        orderNumber: String(100 + index),
+        receiptDate: '',
+        wooStatus: index < 3 ? 'wedding-confirmed' : 'processing',
+      }),
+    );
+    undated[1] = wooOrder({ id: 2, orderNumber: '101', receiptDate: '', wooStatus: 'wc-wedding-confirmed' });
+    undated[2] = wooOrder({
+      id: 3,
+      orderNumber: '102',
+      receiptDate: '',
+      status: 'processing',
+      wooStatus: '燕窩回禮訂單 – 已確認',
+    });
+    const board = buildWooShipDays([
+      ...undated,
+      wooOrder({
+        id: 20,
+        orderNumber: '200',
+        receiptDate: '2026-12-21',
+        wooStatus: 'wedding-confirmed',
+      }),
+      wooOrder({ id: 21, orderNumber: '201', receiptDate: '', status: 'wedding-confirmed' }),
+    ]);
+    expect(board.undated.map((row) => row.orderNumber)).toEqual(['103', '104', '105', '106', '107', '108']);
+    expect(board.undated).toHaveLength(6);
+    expect(board.days.flatMap((day) => day.rows).map((row) => row.orderNumber)).toEqual(['200']);
+    expect(board.days[0].rows[0].statusLabel).toBe('處理中');
+  });
+});
+
+describe('Woo ship date filter', () => {
+  const days = buildWooShipDays([
+    wooOrder({ id: 1, orderNumber: '1', receiptDate: '2026-12-01' }),
+    wooOrder({ id: 2, orderNumber: '2', receiptDate: '2026-12-02' }),
+    wooOrder({ id: 3, orderNumber: '3', receiptDate: '2026-12-21' }),
+    wooOrder({ id: 4, orderNumber: '4', receiptDate: '' }),
+  ]);
+
+  it('filters by 寄出日期 for one Hong Kong day or a from-to range, and clears', () => {
+    const oneDay = filterWooShipBoard(days.days, days.undated, {
+      field: 'ship',
+      from: '2026-11-30',
+      to: '2026-11-30',
+    });
+    expect(oneDay.days.map((day) => day.date)).toEqual(['2026-11-30']);
+    expect(oneDay.days[0].rows.map((row) => row.orderNumber)).toEqual(['1']);
+    expect(oneDay.days[0].heading).toBe('11月30日（1單）');
+    expect(oneDay.undated).toEqual([]);
+
+    const range = filterWooShipBoard(days.days, days.undated, {
+      field: 'ship',
+      from: '2026-11-30',
+      to: '2026-12-01',
+    });
+    expect(range.days.map((day) => day.date)).toEqual(['2026-11-30', '2026-12-01']);
+    expect(range.undated).toEqual([]);
+
+    const cleared = filterWooShipBoard(days.days, days.undated, null);
+    expect(cleared.undated.map((row) => row.orderNumber)).toEqual(['4']);
+    expect(cleared.days).toHaveLength(3);
+  });
+
+  it('can filter the same rows by 收貨日期', () => {
+    const receipt = filterWooShipBoard(days.days, days.undated, {
+      field: 'receipt',
+      from: '2026-12-21',
+      to: '',
+    });
+    expect(receipt.days.flatMap((day) => day.rows).map((row) => row.orderNumber)).toEqual(['3']);
+    expect(receipt.undated).toEqual([]);
   });
 });
 

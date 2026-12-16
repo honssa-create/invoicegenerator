@@ -11,6 +11,7 @@
  * will disagree with a WooCommerce calendar date of 2026-12-17 and show up here.
  */
 
+import { isNestieeWeddingWooStatus } from './nestiee-woo-status';
 import {
   isOrderShipped,
   isWeddingGiftOrderType,
@@ -96,6 +97,8 @@ export interface WooShipOrderInput {
   orderNumber: string;
   name: string;
   status: string;
+  /** Raw WooCommerce status slug when the hub has stored `fields.woo_status`. */
+  wooStatus?: string;
   receiptDate: string;
   address: string;
   sourceUrl?: string;
@@ -140,9 +143,15 @@ function toWooRow(order: WooShipOrderInput): WooShipRow {
   };
 }
 
+function isUndatedWeddingWooOrder(order: WooShipOrderInput): boolean {
+  return isNestieeWeddingWooStatus(order.wooStatus) || isNestieeWeddingWooStatus(order.status);
+}
+
 /**
  * Processing Nestiee orders only, grouped by 寄出日期 (receipt minus 1 day), earliest day first.
  * Orders with no receipt date stay in `undated` and are not given a ship date.
+ * Undated 燕窩回禮 / wedding Woo statuses are left out of this page. A dated row with
+ * the same Woo status stays in its ship-day group.
  */
 export function buildWooShipDays(orders: WooShipOrderInput[]): { days: WooShipDay[]; undated: WooShipRow[] } {
   const dated = new Map<string, WooShipRow[]>();
@@ -151,6 +160,7 @@ export function buildWooShipDays(orders: WooShipOrderInput[]): { days: WooShipDa
     if (!isWooProcessingStatus(order.status)) continue;
     const row = toWooRow(order);
     if (!row.shipDate) {
+      if (isUndatedWeddingWooOrder(order)) continue;
       undated.push(row);
       continue;
     }
@@ -167,6 +177,53 @@ export function buildWooShipDays(orders: WooShipOrderInput[]): { days: WooShipDa
     }));
   undated.sort((a, b) => compareOrderNumbers(a.orderNumber, b.orderNumber));
   return { days, undated };
+}
+
+/** Which calendar date the /woo-ship list filter uses. Default is 寄出日期. */
+export type WooShipDateField = 'ship' | 'receipt';
+
+export interface WooShipDateFilter {
+  field: WooShipDateField;
+  from: string;
+  to: string;
+}
+
+/** A filter is active when either end is a real YYYY-MM-DD. Blank means the full list. */
+export function wooShipDateFilterActive(filter: WooShipDateFilter | null | undefined): boolean {
+  return Boolean(normalizeIsoDate(filter?.from) || normalizeIsoDate(filter?.to));
+}
+
+/**
+ * Inclusive Hong Kong calendar-day range. Ship and receipt values are already
+ * YYYY-MM-DD calendar days (寄出日期 is the receipt day minus one, display only).
+ * A single day is `from === to`, or one end left blank. Undated rows have no
+ * day, so an active filter hides them. Stored dates are not changed.
+ */
+export function filterWooShipBoard(
+  days: WooShipDay[],
+  undated: WooShipRow[],
+  filter: WooShipDateFilter | null | undefined,
+): { days: WooShipDay[]; undated: WooShipRow[] } {
+  if (!wooShipDateFilterActive(filter)) return { days, undated };
+  const from = normalizeIsoDate(filter?.from) || normalizeIsoDate(filter?.to);
+  const to = normalizeIsoDate(filter?.to) || from;
+  const start = from <= to ? from : to;
+  const end = from <= to ? to : from;
+  const field = filter?.field === 'receipt' ? 'receiptDate' : 'shipDate';
+  const nextDays = days
+    .map((day) => ({
+      ...day,
+      rows: day.rows.filter((row) => {
+        const value = normalizeIsoDate(row[field]);
+        return Boolean(value) && value >= start && value <= end;
+      }),
+    }))
+    .filter((day) => day.rows.length > 0)
+    .map((day) => ({
+      ...day,
+      heading: formatCalendarDayLabel(day.date, day.rows.length),
+    }));
+  return { days: nextDays, undated: [] };
 }
 
 export type WooChangeKind = 'address' | 'delivery_date' | 'ship_date';

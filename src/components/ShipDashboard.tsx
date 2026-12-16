@@ -7,11 +7,13 @@ import {
   latestReceiptDateChangesByOrder,
   receiptDateChangeForRow,
   visibleWooChanges,
+  wooShipDateFilterActive,
   WOO_CHANGE_PREVIEW_DAYS,
   WOO_PROCESSING_BADGE_STYLE,
   type ShipChange,
   type WeddingShipDay,
   type WeddingShipRow,
+  type WooShipDateField,
   type WooShipDay,
   type WooShipRow,
 } from '@/lib/ship-dashboards';
@@ -162,6 +164,111 @@ function wooAdminLink(url: string, orderNumber: string) {
   );
 }
 
+const WOO_SHIP_COLS = [
+  { label: '寄出日期', width: '11%' },
+  { label: '收貨日期', width: '26%' },
+  { label: '單號', width: '9%' },
+  { label: '客人', width: '12%' },
+  { label: '狀態', width: '9%' },
+  { label: '送貨地址', width: '25%' },
+  { label: 'Woo後台', width: '8%', admin: true },
+] as const;
+
+export function WooShipDateFilterBar({
+  field,
+  from,
+  to,
+  today,
+  onField,
+  onFrom,
+  onTo,
+  onClear,
+}: {
+  field: WooShipDateField;
+  from: string;
+  to: string;
+  today: string;
+  onField: (field: WooShipDateField) => void;
+  onFrom: (value: string) => void;
+  onTo: (value: string) => void;
+  onClear: () => void;
+}) {
+  const active = wooShipDateFilterActive({ field, from, to });
+  const todayActive = active && from === today && (to === today || to === '');
+  return (
+    <div className="woo-ship-no-print flex flex-wrap items-center gap-2" role="group" aria-label="出貨日期篩選">
+      <span className="text-sm font-medium text-gray-600">篩選</span>
+      {([
+        ['ship', '寄出日期'],
+        ['receipt', '收貨日期'],
+      ] as const).map(([value, label]) => {
+        const selected = field === value;
+        return (
+          <button
+            key={value}
+            type="button"
+            aria-pressed={selected}
+            onClick={() => onField(value)}
+            className={`rounded-full border px-3 py-1 text-sm font-medium ${
+              selected ? 'border-gray-900 bg-gray-900 text-white' : 'border-gray-300 bg-white text-gray-700'
+            }`}
+          >
+            {label}
+          </button>
+        );
+      })}
+      <button
+        type="button"
+        aria-pressed={todayActive}
+        onClick={() => {
+          if (todayActive) onClear();
+          else {
+            onFrom(today);
+            onTo(today);
+          }
+        }}
+        className={`rounded-full border px-3 py-1 text-sm font-medium ${
+          todayActive ? 'border-gray-900 bg-gray-900 text-white' : 'border-gray-300 bg-white text-gray-700'
+        }`}
+      >
+        今日
+      </button>
+      <label className="inline-flex items-center gap-1 text-sm text-gray-600">
+        <span className="sr-only">由</span>
+        <input
+          type="date"
+          value={from}
+          onChange={(event) => onFrom(event.target.value)}
+          className="rounded-lg border border-gray-300 px-2 py-1 text-sm outline-none focus:border-gray-900"
+          aria-label="日期由"
+        />
+      </label>
+      <span className="text-sm text-gray-400">至</span>
+      <label className="inline-flex items-center gap-1 text-sm text-gray-600">
+        <span className="sr-only">至</span>
+        <input
+          type="date"
+          value={to}
+          min={from || undefined}
+          onChange={(event) => onTo(event.target.value)}
+          className="rounded-lg border border-gray-300 px-2 py-1 text-sm outline-none focus:border-gray-900"
+          aria-label="日期至"
+        />
+      </label>
+      {active && (
+        <button
+          type="button"
+          onClick={onClear}
+          className="rounded-full border border-gray-300 px-2 py-0.5 text-xs font-semibold text-gray-600 hover:bg-gray-50"
+          aria-label="清除日期篩選"
+        >
+          清除
+        </button>
+      )}
+    </div>
+  );
+}
+
 function addressCell(address: string) {
   const text = address.trim();
   if (!text) return <span className="text-gray-400">—</span>;
@@ -176,10 +283,12 @@ export function WooShipTable({
   days,
   undated,
   changes = [],
+  emptyLabel = '沒有處理中的網上訂單。',
 }: {
   days: WooShipDay[];
   undated: WooShipRow[];
   changes?: ShipChange[];
+  emptyLabel?: string;
 }) {
   const dateChanges = useMemo(() => latestReceiptDateChangesByOrder(changes), [changes]);
   const sections = [
@@ -189,80 +298,110 @@ export function WooShipTable({
       : []),
   ];
   if (!sections.length) {
-    return <p className="px-4 py-6 text-sm text-gray-500 sm:px-5">沒有處理中的網上訂單。</p>;
+    return <p className="px-4 py-6 text-sm text-gray-500 sm:px-5">{emptyLabel}</p>;
   }
   return (
-    <div className="divide-y divide-gray-100">
-      {sections.map((section) => (
-        <div key={section.key}>
-          <h3 className="bg-gray-50 px-4 py-2 text-sm font-semibold text-gray-800 sm:px-5">{section.heading}</h3>
-          <div className="overflow-x-auto">
-            <table className="min-w-full text-sm">
-              <thead>
-                <tr className="text-left text-xs font-medium text-gray-500">
-                  <th className="px-4 py-2 sm:px-5">寄出日期</th>
-                  <th className="px-3 py-2">收貨日期</th>
-                  <th className="px-3 py-2">單號</th>
-                  <th className="px-3 py-2">客人</th>
-                  <th className="px-3 py-2">狀態</th>
-                  <th className="px-3 py-2">送貨地址</th>
-                  <th className="px-3 py-2 pr-4 sm:pr-5">Woo後台</th>
-                </tr>
-              </thead>
-              <tbody>
-                {section.rows.map((row) => {
-                  const mark = receiptDateChangeForRow(row, dateChanges);
-                  return (
-                    <tr
-                      key={row.orderId}
-                      data-receipt-date-change={mark ? mark.changeId : undefined}
-                      className={`border-t border-gray-100 ${mark ? 'bg-red-50' : ''}`}
-                    >
-                    <td className="whitespace-nowrap px-4 py-2 font-medium text-gray-900 sm:px-5">
-                      {row.shipDate ? formatMonthDay(row.shipDate) : '—'}
-                    </td>
-                    <td className="px-3 py-2">
-                      <div className="whitespace-nowrap">{row.receiptDate ? formatMonthDay(row.receiptDate) : '—'}</div>
-                      {mark && (
-                        <div
-                          className="mt-1 inline-flex items-center gap-1 whitespace-nowrap rounded bg-white px-1.5 py-0.5 text-xs"
-                          title={mark.eventDate ? `${mark.eventDate} 改收貨日期` : '改收貨日期'}
-                        >
-                          <span className="font-bold" style={{ color: '#c00' }}>
-                            改收貨日期
-                          </span>
-                          <span className="text-gray-400 line-through">
-                            {mark.fromDate ? formatMonthDay(mark.fromDate) : '空白'}
-                          </span>
-                          <span aria-hidden>→</span>
-                          <span className="font-bold" style={{ color: '#c00' }}>
-                            {mark.toDate ? formatMonthDay(mark.toDate) : '空白'}
-                          </span>
-                        </div>
-                      )}
-                    </td>
-                    <td className="whitespace-nowrap px-3 py-2">{orderLink(row.localUrl, `#${row.orderNumber}`)}</td>
-                    <td className="whitespace-nowrap px-3 py-2">{row.name}</td>
-                    <td className="whitespace-nowrap px-3 py-2">
-                      <span
-                        className="rounded px-2 py-0.5 text-xs font-bold"
-                        style={WOO_PROCESSING_BADGE_STYLE}
-                        data-status="processing"
-                      >
-                        {row.statusLabel}
-                      </span>
-                    </td>
-                    <td className="px-3 py-2 text-gray-700">{addressCell(row.address)}</td>
-                    <td className="whitespace-nowrap px-3 py-2 pr-4 sm:pr-5">{wooAdminLink(row.sourceUrl, row.orderNumber)}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      ))}
+    <div className="woo-ship-table-scroll overflow-x-auto">
+      <table className="woo-ship-table w-full table-fixed text-sm" data-woo-ship-table="aligned">
+        <colgroup>
+          {WOO_SHIP_COLS.map((col) => (
+            <col
+              key={col.label}
+              style={{ width: col.width }}
+              className={'admin' in col && col.admin ? 'woo-ship-admin-col' : undefined}
+            />
+          ))}
+        </colgroup>
+        <thead>
+          <tr className="text-left text-xs font-medium text-gray-500">
+            {WOO_SHIP_COLS.map((col) => (
+              <th
+                key={col.label}
+                className={`px-3 py-2 ${col.label === '寄出日期' ? 'pl-4 sm:pl-5' : ''} ${
+                  'admin' in col && col.admin ? 'woo-ship-admin-col pr-4 print:hidden sm:pr-5' : ''
+                }`}
+              >
+                {col.label}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {sections.map((section) => (
+            <SectionRows key={section.key} section={section} dateChanges={dateChanges} />
+          ))}
+        </tbody>
+      </table>
     </div>
+  );
+}
+
+function SectionRows({
+  section,
+  dateChanges,
+}: {
+  section: { key: string; heading: string; rows: WooShipRow[] };
+  dateChanges: ReturnType<typeof latestReceiptDateChangesByOrder>;
+}) {
+  return (
+    <>
+      <tr className="bg-gray-50" data-ship-section={section.key}>
+        <td colSpan={WOO_SHIP_COLS.length} className="px-4 py-2 text-sm font-semibold text-gray-800 sm:px-5">
+          {section.heading}
+        </td>
+      </tr>
+      {section.rows.map((row) => {
+        const mark = receiptDateChangeForRow(row, dateChanges);
+        return (
+          <tr
+            key={row.orderId}
+            data-receipt-date-change={mark ? mark.changeId : undefined}
+            className={`border-t border-gray-100 ${mark ? 'bg-red-50' : ''}`}
+          >
+            <td className="whitespace-nowrap px-4 py-2 font-medium text-gray-900 sm:px-5">
+              {row.shipDate ? formatMonthDay(row.shipDate) : '—'}
+            </td>
+            <td className="px-3 py-2">
+              <div className="whitespace-nowrap">{row.receiptDate ? formatMonthDay(row.receiptDate) : '—'}</div>
+              {mark && (
+                <div
+                  className="mt-1 flex max-w-full flex-wrap items-center gap-1 rounded bg-white px-1.5 py-0.5 text-xs"
+                  title={mark.eventDate ? `${mark.eventDate} 改收貨日期` : '改收貨日期'}
+                >
+                  <span className="font-bold" style={{ color: '#c00' }}>
+                    改收貨日期
+                  </span>
+                  <span className="text-gray-400 line-through">
+                    {mark.fromDate ? formatMonthDay(mark.fromDate) : '空白'}
+                  </span>
+                  <span aria-hidden>→</span>
+                  <span className="font-bold" style={{ color: '#c00' }}>
+                    {mark.toDate ? formatMonthDay(mark.toDate) : '空白'}
+                  </span>
+                </div>
+              )}
+            </td>
+            <td className="whitespace-nowrap px-3 py-2">{orderLink(row.localUrl, `#${row.orderNumber}`)}</td>
+            <td className="px-3 py-2" title={row.name}>
+              {row.name}
+            </td>
+            <td className="whitespace-nowrap px-3 py-2">
+              <span
+                className="rounded px-2 py-0.5 text-xs font-bold"
+                style={WOO_PROCESSING_BADGE_STYLE}
+                data-status="processing"
+              >
+                {row.statusLabel}
+              </span>
+            </td>
+            <td className="px-3 py-2 text-gray-700">{addressCell(row.address)}</td>
+            <td className="woo-ship-admin-col whitespace-nowrap px-3 py-2 pr-4 print:hidden sm:pr-5">
+              {wooAdminLink(row.sourceUrl, row.orderNumber)}
+            </td>
+          </tr>
+        );
+      })}
+    </>
   );
 }
 

@@ -240,6 +240,8 @@ export async function upsertHubOrder(
 
   if (input.source_platform === 'nestiee' && input.raw_payload) {
     const payload = input.raw_payload;
+    const rawWooStatus = typeof payload.status === 'string' ? payload.status.trim() : '';
+    if (rawWooStatus) fields.woo_status = rawWooStatus;
     const rawLines = (payload.line_items as WooLineItemLike[] | undefined) || [];
     const shippingTotal = parseWooShippingTotal(payload);
     const nestieeLines = appendNestieeShippingLine(

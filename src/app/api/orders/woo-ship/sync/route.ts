@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { getSessionFromRequest } from '@/lib/auth';
 import { denyReadOnlyWrite } from '@/lib/api-guard';
 import { getDataOwnerId } from '@/lib/org-server';
-import { syncNestieeWooCommerce } from '@/lib/woo-ship-sync';
+import { resolveNestieeWooShipUserId, syncNestieeWooCommerce } from '@/lib/woo-ship-sync';
 
 /**
  * Top-right button on /woo-ship.
@@ -15,7 +15,7 @@ export async function POST(request: Request) {
   const denied = denyReadOnlyWrite(session, 'orders', request.method);
   if (denied) return denied;
 
-  const ownerId = await getDataOwnerId(session);
+  const ownerId = await resolveNestieeWooShipUserId(await getDataOwnerId(session));
   try {
     const outcome = await syncNestieeWooCommerce(ownerId);
     if (!outcome.ok) {

@@ -51,6 +51,7 @@ import {
   writeHubSyncBatches,
 } from './hub-sync-batch';
 import type { HubOrderUpsertInput } from './hub-server';
+import { isNestieeWeddingWooStatus, nestieeStoredStatus } from './nestiee-woo-status';
 
 /** Re-fetch Woo orders modified within this many days before last sync (overlap). */
 export const HUB_WOO_SYNC_MODIFIED_OVERLAP_DAYS = 7;
@@ -256,9 +257,14 @@ export async function ingestWooOrders(
     : orders;
   // Honour/cupmoka skip Woo checkout drafts. Nestiee drops unmapped statuses
   // (cancelled/refunded/draft); on-hold is stored as on-hold; wc-shipped maps in mapNestieeWooStatus.
+  // 燕窩回禮 slugs (wedding-confirmed and other wedding* statuses) are kept so the
+  // raw slug can be stored on fields.woo_status. They used to be skipped, which left
+  // the previous `processing` status in place.
   const rows = dateRows.filter((order) => {
     if (isWooDraftOrder(order.status)) return false;
-    if (platform === 'nestiee') return mapNestieeWooStatus(order.status) != null;
+    if (platform === 'nestiee') {
+      return mapNestieeWooStatus(order.status) != null || isNestieeWeddingWooStatus(order.status);
+    }
     return true;
   });
   result.fetched = dateRows.length;
@@ -272,13 +278,14 @@ export async function ingestWooOrders(
   const upsertOrder = opts?.upsertOrder ?? upsertHubOrder;
   const toWrite: WooOrder[] = [];
   const intentionallySkipped: string[] = [];
+  const storedStatus = (order: WooOrder, existing?: string | null) =>
+    platform === 'nestiee'
+      ? nestieeStoredStatus(order.status, existing, mapNestieeWooStatus(order.status))
+      : platform === 'cupmoka'
+        ? mapCupmokaWooStatus(order.status)
+        : mapWooStatus(order.status);
   for (const order of rows) {
-    const status =
-      platform === 'nestiee'
-        ? mapNestieeWooStatus(order.status)
-        : platform === 'cupmoka'
-          ? mapCupmokaWooStatus(order.status)
-          : mapWooStatus(order.status);
+    const status = storedStatus(order, existingStatuses.get(String(order.id)));
     if (!status) {
       result.skipped += 1;
       intentionallySkipped.push(String(order.id));
@@ -299,12 +306,7 @@ export async function ingestWooOrders(
     idOf: (order) => String(order.id),
     transaction: (fn) => db.transaction(fn),
     write: async (order) => {
-      const status =
-        platform === 'nestiee'
-          ? mapNestieeWooStatus(order.status)
-          : platform === 'cupmoka'
-            ? mapCupmokaWooStatus(order.status)
-            : mapWooStatus(order.status);
+      const status = storedStatus(order, existingStatuses.get(String(order.id)));
       if (!status) return;
       const upsert = await upsertOrder(userId, {
         source_platform: platform,

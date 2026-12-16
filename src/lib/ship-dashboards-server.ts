@@ -174,6 +174,7 @@ export async function loadWooShipDashboard(userId: number): Promise<WooShipDashb
       orderNumber: orderNumberOf(row),
       name: String(row.name || ''),
       status: String(row.status || ''),
+      wooStatus: String(fields.woo_status || ''),
       receiptDate: storedReceiptDate(fields, row.due_date),
       address: String(row.shipping_address || ''),
       sourceUrl: wooOrderAdminUrl(storeUrl, String(row.original_order_id || '')),

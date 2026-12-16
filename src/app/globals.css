@@ -155,6 +155,30 @@
 }
 
 @media print {
+  .woo-ship-no-print,
+  .woo-ship-admin-col {
+    display: none !important;
+  }
+
+  .woo-ship-table-scroll {
+    overflow: visible !important;
+  }
+
+  .woo-ship-table {
+    width: 100% !important;
+  }
+
+  .woo-ship-table thead {
+    display: table-header-group;
+  }
+
+  .woo-ship-table tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
+
+@media print {
   /* Zero page margin so content fills one A4; browser header/footer metadata
      (title, URL, date) needs margin space and otherwise forces a second page. */
   @page {

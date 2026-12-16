@@ -2,7 +2,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { WooShipTable } from './ShipDashboard';
-import { WOO_PROCESSING_BADGE_STYLE, type ShipChange, type WooShipDay } from '@/lib/ship-dashboards';
+import { WOO_PROCESSING_BADGE_STYLE, type ShipChange, type WooShipDay, type WooShipRow } from '@/lib/ship-dashboards';
 
 const ADMIN = 'https://nestiee.com.hk/wp-admin/admin.php?page=wc-orders&action=edit&id=12455';
 
@@ -56,5 +56,52 @@ describe('WooShipTable columns', () => {
     expect(html).toContain('改收貨日期');
     expect(html).toContain('line-through');
     expect(html).toContain('12月21日');
+  });
+
+  it('uses one table so a one-order day shares column positions with a larger day', () => {
+    const single: WooShipDay = {
+      date: '2026-12-21',
+      heading: '12月21日（1單）',
+      rows: [
+        {
+          ...day.rows[0],
+          orderId: 10,
+          orderNumber: '12483',
+          name: 'Hing Lam',
+          shipDate: '2026-12-21',
+          receiptDate: '2026-12-22',
+          address: '新界屯門',
+          localUrl: '/orders/10',
+          sourceUrl: '',
+        },
+      ],
+    };
+    const undated: WooShipRow = {
+      ...day.rows[0],
+      orderId: 11,
+      orderNumber: '900',
+      name: '未有日期',
+      shipDate: '',
+      receiptDate: '',
+      address: '',
+      localUrl: '/orders/11',
+      sourceUrl: '',
+    };
+    const html = renderToStaticMarkup(
+      createElement(WooShipTable, { days: [day, single], undated: [undated], changes: [] }),
+    );
+    expect(html.match(/<table/g)).toHaveLength(1);
+    expect(html.match(/<thead/g)).toHaveLength(1);
+    expect(html.match(/<col /g)?.length).toBe(7);
+    expect(html).toContain('data-woo-ship-table="aligned"');
+    expect(html).toContain('table-fixed');
+    expect(html).toContain('12月16日（1單）');
+    expect(html).toContain('12月21日（1單）');
+    expect(html).toContain('未有收貨日期（1單）');
+    expect(html).toContain('data-ship-section="2026-12-16"');
+    expect(html).toContain('data-ship-section="2026-12-21"');
+    expect(html).toContain('data-ship-section="undated"');
+    expect(html).toContain('woo-ship-admin-col');
+    expect(html).toContain('處理中');
   });
 });

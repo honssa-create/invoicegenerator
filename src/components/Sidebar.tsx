@@ -47,7 +47,7 @@ export default function Sidebar({ variant = 'desktop', open = false, onNavigate 
   return (
     <aside
       ref={asideRef}
-      className={asideClass}
+      className={`${asideClass} print:hidden`}
       aria-hidden={isMobile ? !open : undefined}
     >
       <div className="border-b border-gray-200 p-4 sm:p-6">

@@ -1,5 +1,6 @@
 import db from './db';
 import { clickUpTaskUrl, hkClock, wooOrderAdminUrl } from './ops-updates';
+import { backfillWooShipOrder12455ReceiptDateOnce } from './woo-ship-12455-backfill';
 import {
   buildWeddingShipBoard,
   buildWooShipChangeDrafts,
@@ -108,6 +109,8 @@ export async function recordWooShipChanges(
 }
 
 export async function loadWooShipDashboard(userId: number): Promise<WooShipDashboard> {
+  // Same one-shot as boot. A skipped schema boot still records #12455 on the next read.
+  await backfillWooShipOrder12455ReceiptDateOnce();
   const today = hkClock().ymd;
   const [stores, orderRows, eventRows, rescheduleRows] = await Promise.all([
     getWooStoreConfigs(userId),

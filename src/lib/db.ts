@@ -988,6 +988,10 @@ async function runBootDataFixes(): Promise<void> {
   // One-shot backfill of the 20 Nov–4 Dec 2026 wedding-gift feed. Inserts only; app_migrations records it.
   const { backfillCindyGiftUpdatesOnce } = await import('./ops-gift-cindy-backfill');
   await backfillCindyGiftUpdatesOnce();
+
+  // One-shot 改收貨日期 for Nestiee #12455. Inserts one feed row; does not update the order.
+  const { backfillWooShipOrder12455ReceiptDateOnce } = await import('./woo-ship-12455-backfill');
+  await backfillWooShipOrder12455ReceiptDateOnce();
 }
 
 /**

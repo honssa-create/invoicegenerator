@@ -2,17 +2,18 @@
 
 import { useRef, useState } from 'react';
 import { BTN, bi } from '@/lib/ui-labels';
-import type { KitchenState, ShippingBoxRow } from '@/lib/kitchen';
+import type { InventoryProductRow, KitchenState, ShippingBoxRow } from '@/lib/kitchen';
 import {
+  inventorySheetAoA,
+  inventoryTableRows,
   previewShippingBoxStockImport,
-  shippingBoxInventoryRows,
-  shippingBoxSheetAoA,
+  type InventoryImportSkipReason,
   type ShippingBoxImportPreview,
-  type ShippingBoxImportSkipReason,
 } from '@/lib/shipping-box-inventory';
 
 type KitchenShippingBoxInventoryProps = {
   boxes: ShippingBoxRow[];
+  products: InventoryProductRow[];
   isAdmin: boolean;
   busy: boolean;
   onAdjust: (box: ShippingBoxRow) => void;
@@ -26,10 +27,11 @@ function shortfallClass(shortfall: number): string {
   return shortfall > 0 ? 'text-red-600 font-semibold' : 'text-green-700';
 }
 
-const SKIP_REASON: Record<ShippingBoxImportSkipReason, string> = {
-  unknown_box: bi('Unknown box type — skipped', '未能對應的箱型 — 略過'),
+const SKIP_REASON: Record<InventoryImportSkipReason, string> = {
   blank_stock: bi('Blank stock — left unchanged', '庫存空白 — 不改'),
   invalid_stock: bi('Stock must be a whole number ≥ 0 — skipped', '庫存須為 0 或正整數 — 略過'),
+  invalid_need: bi('Need must be a whole number ≥ 0 — skipped', '需要須為 0 或正整數 — 略過'),
+  invalid_name: bi('Missing product name — skipped', '沒有產品名稱 — 略過'),
 };
 
 async function matrixFromSpreadsheet(file: File): Promise<unknown[][]> {
@@ -62,6 +64,7 @@ function downloadBlob(filename: string, blob: Blob) {
 
 export default function KitchenShippingBoxInventory({
   boxes,
+  products,
   isAdmin,
   busy,
   onAdjust,
@@ -72,24 +75,27 @@ export default function KitchenShippingBoxInventory({
 }: KitchenShippingBoxInventoryProps) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [preview, setPreview] = useState<ShippingBoxImportPreview | null>(null);
-  const rows = shippingBoxInventoryRows(boxes);
+  const [newName, setNewName] = useState('');
+  const [newStock, setNewStock] = useState('0');
+  const [newNeed, setNewNeed] = useState('0');
+  const rows = inventoryTableRows(boxes, products);
 
   const exportTable = async (kind: 'xlsx' | 'csv') => {
     try {
       const XLSX = await import('xlsx');
-      const sheet = XLSX.utils.aoa_to_sheet(shippingBoxSheetAoA(rows));
+      const sheet = XLSX.utils.aoa_to_sheet(inventorySheetAoA(rows));
       const date = new Date().toISOString().slice(0, 10);
       if (kind === 'csv') {
         const csv = XLSX.utils.sheet_to_csv(sheet);
         downloadBlob(
-          `shipping-boxes-${date}.csv`,
+          `inventory-products-${date}.csv`,
           new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8' }),
         );
         return;
       }
       const workbook = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(workbook, sheet, '物流外箱');
-      XLSX.writeFile(workbook, `shipping-boxes-${date}.xlsx`);
+      XLSX.utils.book_append_sheet(workbook, sheet, '產品庫存');
+      XLSX.writeFile(workbook, `inventory-products-${date}.xlsx`);
     } catch {
       onError(bi('Could not export the table', '無法匯出表格'));
     }
@@ -99,21 +105,36 @@ export default function KitchenShippingBoxInventory({
     if (!file || !isAdmin) return;
     try {
       const matrix = await matrixFromSpreadsheet(file);
-      setPreview(previewShippingBoxStockImport(matrix, boxes));
+      setPreview(previewShippingBoxStockImport(matrix, boxes, products));
     } catch (error) {
       onError(error instanceof Error ? error.message : bi('Could not read the file', '無法讀取檔案'));
     }
   };
 
   const applyPreview = async () => {
-    if (!preview || preview.error || preview.changes.length === 0 || busy) return;
+    if (!preview || preview.error || busy) return;
+    if (preview.changes.length === 0 && preview.additions.length === 0) return;
     onBusy(true);
     try {
       const res = await fetch('/api/kitchen/shipping-boxes/import', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          updates: preview.changes.map((change) => ({ boxId: change.boxId, quantity: change.to })),
+          shippingUpdates: preview.changes
+            .filter((change) => change.kind === 'shipping_box')
+            .map((change) => ({ boxId: change.key, quantity: change.toStock })),
+          productUpdates: preview.changes
+            .filter((change) => change.kind === 'custom')
+            .map((change) => ({
+              id: Number(change.key.slice(2)),
+              quantity: change.toStock,
+              needed: change.toNeed,
+            })),
+          productCreates: preview.additions.map((row) => ({
+            name: row.name,
+            quantity: row.stock,
+            needed: row.needed,
+          })),
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -123,10 +144,10 @@ export default function KitchenShippingBoxInventory({
       }
       if (data.state) onImported(data.state);
       setPreview(null);
-      const count = Array.isArray(data.applied) ? data.applied.length : preview.changes.length;
+      const count = Number(data.appliedCount) || preview.changes.length + preview.additions.length;
       onSuccess(
         count > 0
-          ? bi(`Updated ${count} shipping box stock row(s)`, `已更新 ${count} 種物流外箱庫存`)
+          ? bi(`Updated ${count} inventory row(s)`, `已更新 ${count} 項庫存`)
           : bi('Stock already matched the file', '庫存與檔案相同，沒有改動'),
       );
     } finally {
@@ -134,15 +155,45 @@ export default function KitchenShippingBoxInventory({
     }
   };
 
+  const addProduct = async () => {
+    if (!isAdmin || busy) return;
+    onBusy(true);
+    try {
+      const res = await fetch('/api/kitchen/inventory-products', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: newName,
+          quantity: newStock.trim() === '' ? 0 : Number(newStock),
+          needed: newNeed.trim() === '' ? 0 : Number(newNeed),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        onError(data.error || bi('Could not add the product', '無法新增產品'));
+        return;
+      }
+      if (data.state) onImported(data.state);
+      setNewName('');
+      setNewStock('0');
+      setNewNeed('0');
+      onSuccess(bi('Product added', '已新增產品'));
+    } finally {
+      onBusy(false);
+    }
+  };
+
+  const canApply = preview != null && preview.error == null && (preview.changes.length > 0 || preview.additions.length > 0);
+
   return (
     <div className="mt-4 mb-6 rounded-xl border border-gray-200 bg-white p-5">
       <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-3 mb-3">
         <div>
-          <h3 className="font-semibold text-gray-900">{bi('Shipping outer boxes', '物流外箱')}</h3>
+          <h3 className="font-semibold text-gray-900">{bi('Product inventory', '產品庫存')}</h3>
           <p className="text-xs text-gray-500 mt-1 max-w-3xl">
             {bi(
-              'Need comes from processing Nestiee orders. Shortfall = max(Need − Stock, 0). Excel / CSV import updates Stock only. Box types missing from the file stay as they are.',
-              '需要來自處理中燕窩訂單。尚欠 = max(需要 − 庫存, 0)。Excel / CSV 只更新庫存。檔案沒有的箱型會保留，不會刪除。',
+              'Shipping boxes take Need from processing Nestiee orders. Other products have no order demand, so their Need is the number you enter (0 if blank). Shortfall = max(Need − Stock, 0). A file can add new product types. Products missing from the file are kept.',
+              '物流外箱的「需要」來自處理中燕窩訂單。其他產品沒有訂單需求，需要是你填的數字（空白當作 0）。尚欠 = max(需要 − 庫存, 0)。檔案可以新增產品類型。檔案沒有的產品會保留，不會刪除。',
             )}
           </p>
         </div>
@@ -189,11 +240,51 @@ export default function KitchenShippingBoxInventory({
         </div>
       </div>
 
+      {isAdmin && (
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-end gap-2 mb-4">
+          <label className="text-xs text-gray-600">
+            {bi('Product type', '產品類型')}
+            <input
+              value={newName}
+              onChange={(event) => setNewName(event.target.value)}
+              className="mt-1 block w-full sm:w-48 px-3 py-2 border border-gray-300 rounded-lg text-sm"
+              placeholder={bi('e.g. ribbon', '例如 絲帶')}
+            />
+          </label>
+          <label className="text-xs text-gray-600">
+            {bi('Stock', '庫存')}
+            <input
+              value={newStock}
+              onChange={(event) => setNewStock(event.target.value)}
+              inputMode="numeric"
+              className="mt-1 block w-24 px-3 py-2 border border-gray-300 rounded-lg text-sm tabular-nums"
+            />
+          </label>
+          <label className="text-xs text-gray-600">
+            {bi('Need', '需要')}
+            <input
+              value={newNeed}
+              onChange={(event) => setNewNeed(event.target.value)}
+              inputMode="numeric"
+              className="mt-1 block w-24 px-3 py-2 border border-gray-300 rounded-lg text-sm tabular-nums"
+            />
+          </label>
+          <button
+            type="button"
+            disabled={busy || newName.trim() === ''}
+            onClick={() => void addProduct()}
+            className="min-h-[38px] px-3 py-2 text-sm border border-gray-300 rounded-lg text-gray-800 hover:bg-gray-50 disabled:opacity-40"
+          >
+            {bi('Add product', '新增產品')}
+          </button>
+        </div>
+      )}
+
       <div className="overflow-x-auto">
         <table className="w-full text-sm">
           <thead>
             <tr className="text-left text-gray-500 border-b">
-              <th className="py-2 pr-3">{bi('Box type', '箱型')}</th>
+              <th className="py-2 pr-3">{bi('Product type', '產品類型')}</th>
               <th className="py-2 pr-3 text-right">{bi('Stock', '庫存')}</th>
               <th className="py-2 pr-3 text-right">{bi('Need', '需要')}</th>
               <th className="py-2 pr-3 text-right">{bi('Shortfall', '尚欠')}</th>
@@ -202,7 +293,7 @@ export default function KitchenShippingBoxInventory({
           </thead>
           <tbody>
             {rows.map((row) => (
-              <tr key={row.boxId} className="border-b border-gray-50">
+              <tr key={`${row.kind}-${row.key}`} className="border-b border-gray-50">
                 <td className="py-2 pr-3 text-gray-900">{row.label}</td>
                 <td className="py-2 pr-3 text-right font-medium tabular-nums">{row.stock}</td>
                 <td className="py-2 pr-3 text-right tabular-nums">{row.needed}</td>
@@ -211,21 +302,36 @@ export default function KitchenShippingBoxInventory({
                 </td>
                 {isAdmin && (
                   <td className="py-2 text-right">
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() =>
-                        onAdjust({
-                          boxId: row.boxId,
-                          label: row.label,
-                          quantity: row.stock,
-                          needed: row.needed,
-                        })
-                      }
-                      className="text-xs text-brand-600 hover:underline disabled:opacity-40"
-                    >
-                      設定
-                    </button>
+                    {row.kind === 'shipping_box' ? (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          onAdjust({
+                            boxId: row.key,
+                            label: row.label,
+                            quantity: row.stock,
+                            needed: row.needed,
+                          })
+                        }
+                        className="text-xs text-brand-600 hover:underline disabled:opacity-40"
+                      >
+                        設定
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          setNewName(row.label);
+                          setNewStock(String(row.stock));
+                          setNewNeed(String(row.needed));
+                        }}
+                        className="text-xs text-brand-600 hover:underline disabled:opacity-40"
+                      >
+                        設定
+                      </button>
+                    )}
                   </td>
                 )}
               </tr>
@@ -239,24 +345,24 @@ export default function KitchenShippingBoxInventory({
           <div
             role="dialog"
             aria-modal="true"
-            aria-labelledby="shipping-box-import-title"
+            aria-labelledby="inventory-import-title"
             className="bg-white rounded-2xl shadow-xl w-full max-w-2xl p-6 max-h-[85vh] overflow-y-auto"
           >
-            <h3 id="shipping-box-import-title" className="text-lg font-semibold mb-1">
+            <h3 id="inventory-import-title" className="text-lg font-semibold mb-1">
               {bi('Review stock update', '確認庫存更新')}
             </h3>
             <p className="text-sm text-gray-600 mb-4">
               {bi(
-                'Only the stock numbers below will change. Box types that are not in the file are kept. Need stays calculated from processing orders.',
-                '只會改下面的庫存。檔案沒有的箱型會保留。需要仍然按處理中訂單計算。',
+                'New product names will be added. Only the rows below will change. Products that are not in the file are kept.',
+                '新的產品名稱會新增。只會改下面的列。檔案沒有的產品會保留。',
               )}
             </p>
 
             {preview.error === 'missing_columns' && (
               <p className="text-sm text-red-600 mb-4">
                 {bi(
-                  'The file needs a box-type column and a Stock 庫存 column. Nothing was changed.',
-                  '檔案需要箱型欄同「庫存」欄。沒有改動任何庫存。',
+                  'The file needs a product-type column and a Stock 庫存 column. Nothing was changed.',
+                  '檔案需要產品類型欄同「庫存」欄。沒有改動任何庫存。',
                 )}
               </p>
             )}
@@ -264,7 +370,12 @@ export default function KitchenShippingBoxInventory({
             {preview.warnings.length > 0 && (
               <ul className="text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 mb-4 space-y-1">
                 {preview.warnings.includes('need_ignored') && (
-                  <li>{bi('Need in the file is not applied.', '檔案裡的「需要」不會寫入。')}</li>
+                  <li>
+                    {bi(
+                      'Need in the file is not applied to shipping boxes. Their Need still comes from processing orders. Other products store the Need from the file.',
+                      '檔案裡的「需要」不會寫入物流外箱，外箱需要仍按處理中訂單計算。其他產品會儲存檔案裡的需要。',
+                    )}
+                  </li>
                 )}
                 {preview.warnings.includes('shortfall_ignored') && (
                   <li>
@@ -285,12 +396,40 @@ export default function KitchenShippingBoxInventory({
               </ul>
             )}
 
+            {preview.additions.length > 0 && (
+              <div className="mb-4">
+                <h4 className="text-sm font-medium text-gray-800 mb-1">{bi('New products', '新增產品')}</h4>
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="text-left text-gray-500 border-b">
+                      <th className="py-2 pr-2">{bi('Product type', '產品類型')}</th>
+                      <th className="py-2 pr-2 text-right">{bi('Stock', '庫存')}</th>
+                      <th className="py-2 pr-2 text-right">{bi('Need', '需要')}</th>
+                      <th className="py-2 text-right">{bi('Shortfall', '尚欠')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {preview.additions.map((row) => (
+                      <tr key={row.name} className="border-b border-gray-50">
+                        <td className="py-2 pr-2">{row.name}</td>
+                        <td className="py-2 pr-2 text-right tabular-nums">{row.stock}</td>
+                        <td className="py-2 pr-2 text-right tabular-nums">{row.needed}</td>
+                        <td className={`py-2 text-right tabular-nums ${shortfallClass(row.shortfall)}`}>
+                          {row.shortfall}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
             {preview.changes.length > 0 ? (
               <div className="overflow-x-auto mb-4">
                 <table className="w-full text-sm">
                   <thead>
                     <tr className="text-left text-gray-500 border-b">
-                      <th className="py-2 pr-2">{bi('Box type', '箱型')}</th>
+                      <th className="py-2 pr-2">{bi('Product type', '產品類型')}</th>
                       <th className="py-2 pr-2 text-right">{bi('Current stock', '目前庫存')}</th>
                       <th className="py-2 pr-2 text-right">{bi('New stock', '新庫存')}</th>
                       <th className="py-2 pr-2 text-right">{bi('Need', '需要')}</th>
@@ -299,11 +438,15 @@ export default function KitchenShippingBoxInventory({
                   </thead>
                   <tbody>
                     {preview.changes.map((change) => (
-                      <tr key={change.boxId} className="border-b border-gray-50">
+                      <tr key={change.key} className="border-b border-gray-50">
                         <td className="py-2 pr-2">{change.label}</td>
-                        <td className="py-2 pr-2 text-right tabular-nums">{change.from}</td>
-                        <td className="py-2 pr-2 text-right font-medium tabular-nums">{change.to}</td>
-                        <td className="py-2 pr-2 text-right tabular-nums">{change.needed}</td>
+                        <td className="py-2 pr-2 text-right tabular-nums">{change.fromStock}</td>
+                        <td className="py-2 pr-2 text-right font-medium tabular-nums">{change.toStock}</td>
+                        <td className="py-2 pr-2 text-right tabular-nums">
+                          {change.kind === 'custom' && change.fromNeed !== change.toNeed
+                            ? `${change.fromNeed} → ${change.toNeed}`
+                            : change.toNeed}
+                        </td>
                         <td className={`py-2 text-right tabular-nums ${shortfallClass(change.shortfallAfter)}`}>
                           {change.shortfallAfter}
                         </td>
@@ -313,7 +456,7 @@ export default function KitchenShippingBoxInventory({
                 </table>
               </div>
             ) : (
-              preview.error == null && (
+              preview.error == null && preview.additions.length === 0 && (
                 <p className="text-sm text-gray-600 mb-4">
                   {bi('No stock numbers will change.', '沒有庫存數字需要更改。')}
                 </p>
@@ -325,7 +468,7 @@ export default function KitchenShippingBoxInventory({
                 <h4 className="text-sm font-medium text-gray-800 mb-1">{bi('Unchanged', '不會改動')}</h4>
                 <ul className="text-sm text-gray-600 space-y-1">
                   {preview.unchanged.map((row) => (
-                    <li key={row.boxId}>
+                    <li key={row.key}>
                       {row.label}
                       <span className="text-gray-400">
                         {' '}
@@ -357,8 +500,8 @@ export default function KitchenShippingBoxInventory({
             {preview.duplicateRows.length > 0 && (
               <p className="text-sm text-amber-800 mb-4">
                 {bi(
-                  `Repeated box on row ${preview.duplicateRows.join(', ')}. The later stock is used.`,
-                  `第 ${preview.duplicateRows.join('、')} 列重複同一箱型，採用較後的庫存。`,
+                  `Repeated product on row ${preview.duplicateRows.join(', ')}. The later values are used.`,
+                  `第 ${preview.duplicateRows.join('、')} 列重複同一產品，採用較後的數字。`,
                 )}
               </p>
             )}
@@ -374,7 +517,7 @@ export default function KitchenShippingBoxInventory({
               </button>
               <button
                 type="button"
-                disabled={busy || preview.error != null || preview.changes.length === 0}
+                disabled={busy || !canApply}
                 onClick={() => void applyPreview()}
                 className="px-4 py-2 rounded-lg bg-brand-600 text-white disabled:opacity-40"
               >

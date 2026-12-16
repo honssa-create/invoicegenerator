@@ -58,14 +58,16 @@ describe('previewShippingBoxStockImport', () => {
     expect(preview.error).toBeNull();
     expect(preview.changes).toEqual([
       expect.objectContaining({
-        boxId: 'single',
-        from: 209,
-        to: 200,
-        needed: 26,
+        kind: 'shipping_box',
+        key: 'single',
+        fromStock: 209,
+        toStock: 200,
+        toNeed: 26,
         shortfallAfter: 0,
       }),
     ]);
-    expect(preview.unchanged.map((row) => [row.boxId, row.reason])).toEqual([
+    expect(preview.additions).toEqual([]);
+    expect(preview.unchanged.map((row) => [row.key, row.reason])).toEqual([
       ['small', 'same_stock'],
       ['double', 'same_stock'],
       ['triple', 'same_stock'],
@@ -83,15 +85,17 @@ describe('previewShippingBoxStockImport', () => {
       ],
       current,
     );
-    expect(preview.changes.map((row) => row.boxId)).toEqual(['single']);
-    expect(preview.unchanged.find((row) => row.boxId === 'small')?.reason).toBe('not_in_file');
-    expect(preview.unchanged.find((row) => row.boxId === 'double')?.reason).toBe('not_in_file');
-    expect(preview.unchanged.find((row) => row.boxId === 'small')?.stock).toBe(19);
+    expect(preview.changes.map((row) => row.key)).toEqual(['single']);
+    expect(preview.unchanged.find((row) => row.key === 'small')?.reason).toBe('not_in_file');
+    expect(preview.unchanged.find((row) => row.key === 'double')?.reason).toBe('not_in_file');
+    expect(preview.unchanged.find((row) => row.key === 'small')?.stock).toBe(19);
     expect(preview.skipped).toEqual([
       expect.objectContaining({ label: '三套(25x25x35cm)', reason: 'blank_stock' }),
-      expect.objectContaining({ label: '不存在的箱', reason: 'unknown_box' }),
     ]);
-    expect(preview.unchanged.find((row) => row.boxId === 'triple')?.reason).toBe('not_in_file');
+    expect(preview.additions).toEqual([
+      { name: '不存在的箱', stock: 9, needed: 0, shortfall: 0 },
+    ]);
+    expect(preview.unchanged.find((row) => row.key === 'triple')?.reason).toBe('not_in_file');
   });
 
   it('ignores a 上限 column and keeps shortfall calculated from current need', () => {
@@ -106,13 +110,14 @@ describe('previewShippingBoxStockImport', () => {
     expect(preview.warnings).toContain('cap_ignored');
     expect(preview.changes).toEqual([
       expect.objectContaining({
-        boxId: 'small',
-        from: 19,
-        to: 10,
-        needed: 0,
+        key: 'small',
+        fromStock: 19,
+        toStock: 10,
+        toNeed: 0,
         shortfallAfter: 0,
       }),
     ]);
+    expect(preview.additions).toEqual([]);
   });
 
   it('refuses a header row that has no stock column', () => {
@@ -142,7 +147,7 @@ describe('previewShippingBoxStockImport', () => {
     ]);
     expect(preview.duplicateRows).toEqual([3]);
     expect(preview.changes).toEqual([
-      expect.objectContaining({ boxId: 'single', to: 12, shortfallAfter: 14 }),
+      expect.objectContaining({ key: 'single', toStock: 12, shortfallAfter: 14 }),
     ]);
   });
 
@@ -163,8 +168,58 @@ describe('previewShippingBoxStockImport', () => {
       current,
     );
     expect(preview.changes).toEqual([
-      expect.objectContaining({ boxId: 'double', from: 344, to: 300, needed: 2, shortfallAfter: 0 }),
+      expect.objectContaining({ key: 'double', fromStock: 344, toStock: 300, toNeed: 2, shortfallAfter: 0 }),
     ]);
+  });
+
+  it('adds an unknown product and can set its need, without removing products missing from the file', () => {
+    const products = [{ id: 7, name: '絲帶', quantity: 12, needed: 4 }];
+    const preview = previewShippingBoxStockImport(
+      [
+        ['產品類型', '庫存', '需要'],
+        ['賀卡', 30, 10],
+        ['絲帶', 8, 4],
+      ],
+      current,
+      products,
+    );
+    expect(preview.additions).toEqual([
+      { name: '賀卡', stock: 30, needed: 10, shortfall: 0 },
+    ]);
+    expect(preview.changes).toEqual([
+      expect.objectContaining({
+        kind: 'custom',
+        key: 'p-7',
+        label: '絲帶',
+        fromStock: 12,
+        toStock: 8,
+        fromNeed: 4,
+        toNeed: 4,
+        shortfallAfter: 0,
+      }),
+    ]);
+    expect(preview.unchanged.filter((row) => row.reason === 'not_in_file').map((row) => row.key)).toEqual([
+      'small',
+      'single',
+      'double',
+      'triple',
+    ]);
+    expect(preview.warnings).not.toContain('need_ignored');
+  });
+
+  it('does not turn a shipping-box name into a new product', () => {
+    const preview = previewShippingBoxStockImport(
+      [
+        ['產品類型', '庫存', '需要'],
+        ['細箱', 21, 5],
+      ],
+      current,
+    );
+    expect(preview.additions).toEqual([]);
+    expect(preview.changes).toEqual([
+      expect.objectContaining({ kind: 'shipping_box', key: 'small', toStock: 21, toNeed: 0 }),
+    ]);
+    expect(preview.warnings).toContain('need_ignored');
   });
 });
 
@@ -253,8 +308,34 @@ describe.skipIf(!hasDb)('adjustShippingBoxStocks', () => {
       });
       expect(result.state?.shippingBoxes.find((box) => box.boxId === 'single')?.quantity).toBe(200);
       expect(result.state?.shippingBoxes.find((box) => box.boxId === 'double')?.quantity).toBe(344);
-      expect(result.state?.shippingBoxes.find((box) => box.boxId === 'single')?.shortfall).toBeUndefined();
       expect(result.state?.shippingBoxes).toHaveLength(4);
+
+      const { applyInventoryProductImport } = await import('./kitchen-server');
+      await db
+        .prepare(
+          'INSERT INTO kitchen_inventory_products (user_id, name, quantity, needed) VALUES (?, ?, ?, ?)',
+        )
+        .run(STOCK_USER, '絲帶', 12, 4);
+      const imported = await applyInventoryProductImport(STOCK_USER, STOCK_USER, true, {
+        shippingUpdates: [],
+        productUpdates: [],
+        productCreates: [{ name: '賀卡', quantity: 30, needed: 10 }],
+      });
+      expect(imported.error).toBeUndefined();
+      const products = (await db
+        .prepare('SELECT name, quantity, needed FROM kitchen_inventory_products WHERE user_id = ? ORDER BY name')
+        .all(STOCK_USER)) as { name: string; quantity: number; needed: number }[];
+      expect(products).toHaveLength(2);
+      expect(products).toEqual(
+        expect.arrayContaining([
+          { name: '絲帶', quantity: 12, needed: 4 },
+          { name: '賀卡', quantity: 30, needed: 10 },
+        ]),
+      );
+      const boxesAfter = (await db
+        .prepare('SELECT box_id, quantity FROM kitchen_shipping_boxes WHERE user_id = ? AND box_id = ?')
+        .get(STOCK_USER, 'triple')) as { quantity: number };
+      expect(Number(boxesAfter.quantity)).toBe(38);
     } finally {
       await cleanup();
     }

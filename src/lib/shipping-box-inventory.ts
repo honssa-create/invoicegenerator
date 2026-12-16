@@ -1,8 +1,11 @@
 /**
- * Nestiee shipping outer boxes (細箱 / 單套 / 雙套 / 三套) shown in Kitchen → 庫存.
+ * Kitchen → 庫存 product table.
  *
- * Need is derived from processing Nestiee orders. Shortfall is not stored:
- * shortfall = max(need − stock, 0). Spreadsheet import updates stock only.
+ * Rows are the four shipping outer boxes plus any other product the kitchen adds.
+ * Shipping-box Need comes from processing Nestiee orders and is not overwritten.
+ * Other products have no order-demand formula, so their Need is a stored number
+ * (0 when a file leaves it blank). Shortfall is never stored:
+ * shortfall = max(need − stock, 0).
  * Rows missing from a file are left unchanged (never deleted).
  * A column named 上限 is ignored; it is not a stored maximum.
  */
@@ -33,22 +36,41 @@ export type ShippingBoxStockUpdate = {
   quantity: number;
 };
 
-export type ShippingBoxImportSkipReason = 'unknown_box' | 'blank_stock' | 'invalid_stock';
+export type CustomInventoryProduct = {
+  id: number;
+  name: string;
+  quantity: number;
+  needed: number;
+};
+
+export type InventoryImportSkipReason = 'blank_stock' | 'invalid_stock' | 'invalid_need' | 'invalid_name';
+
+export type InventoryImportChange = {
+  kind: 'shipping_box' | 'custom';
+  key: string;
+  label: string;
+  fromStock: number;
+  toStock: number;
+  fromNeed: number;
+  toNeed: number;
+  shortfallAfter: number;
+};
+
+export type InventoryImportAddition = {
+  name: string;
+  stock: number;
+  needed: number;
+  shortfall: number;
+};
 
 export type ShippingBoxImportPreview = {
   error: 'missing_columns' | null;
   /** True when a header cell is 上限. That column is not applied. */
   ignoredCapColumn: boolean;
-  changes: Array<{
-    boxId: NestieeShippingBoxId;
-    label: string;
-    from: number;
-    to: number;
-    needed: number;
-    shortfallAfter: number;
-  }>;
+  changes: InventoryImportChange[];
+  additions: InventoryImportAddition[];
   unchanged: Array<{
-    boxId: NestieeShippingBoxId;
+    key: string;
     label: string;
     stock: number;
     needed: number;
@@ -58,7 +80,7 @@ export type ShippingBoxImportPreview = {
   skipped: Array<{
     rowNumber: number;
     label: string;
-    reason: ShippingBoxImportSkipReason;
+    reason: InventoryImportSkipReason;
   }>;
   /** Spreadsheet rows (1-based) that repeat a box. The later stock is used. */
   duplicateRows: number[];
@@ -66,20 +88,22 @@ export type ShippingBoxImportPreview = {
 };
 
 export const SHIPPING_BOX_EXPORT_HEADERS = [
-  'Box type 箱型',
+  'Product type 產品類型',
   'Stock 庫存',
   'Need 需要',
   'Shortfall 尚欠',
-  'Box id',
+  'Product id',
 ] as const;
 
 const HEADER_ALIASES: Record<'id' | 'type' | 'stock' | 'need' | 'shortfall', string[]> = {
   shortfall: ['shortfall', '尚欠'],
   stock: ['stock', '庫存', 'quantity', 'qty', '數量'],
   need: ['need', '需要'],
-  id: ['boxid', '箱型id', '箱id'],
-  type: ['boxtype', '箱型', '產品類型', 'producttype', '產品', 'product', '類型'],
+  id: ['productid', 'boxid', '產品id', '箱型id', '箱id'],
+  type: ['producttype', 'boxtype', '產品類型', '箱型', 'product', '產品', '類型'],
 };
+
+const MAX_PRODUCT_NAME = 80;
 
 type HeaderKind = keyof typeof HEADER_ALIASES;
 
@@ -109,6 +133,53 @@ export function shippingBoxSheetAoA(rows: ShippingBoxTableRow[]): (string | numb
   return [
     [...SHIPPING_BOX_EXPORT_HEADERS],
     ...rows.map((row) => [row.label, row.stock, row.needed, row.shortfall, row.boxId]),
+  ];
+}
+
+export type InventoryTableRow = {
+  kind: 'shipping_box' | 'custom';
+  key: string;
+  label: string;
+  stock: number;
+  needed: number;
+  shortfall: number;
+  needSource: 'orders' | 'manual';
+};
+
+function customInventoryRows(products: CustomInventoryProduct[]): InventoryTableRow[] {
+  return [...products]
+    .sort((a, b) => a.name.localeCompare(b.name, 'zh-Hant'))
+    .map((product) => ({
+      kind: 'custom' as const,
+      key: `p-${product.id}`,
+      label: product.name,
+      stock: product.quantity,
+      needed: product.needed,
+      shortfall: shippingBoxShortfall(product.quantity, product.needed),
+      needSource: 'manual' as const,
+    }));
+}
+
+export function inventoryTableRows(
+  boxes: ShippingBoxStockSource[],
+  products: CustomInventoryProduct[],
+): InventoryTableRow[] {
+  const shipping = shippingBoxInventoryRows(boxes).map((row) => ({
+    kind: 'shipping_box' as const,
+    key: row.boxId,
+    label: row.label,
+    stock: row.stock,
+    needed: row.needed,
+    shortfall: row.shortfall,
+    needSource: 'orders' as const,
+  }));
+  return [...shipping, ...customInventoryRows(products)];
+}
+
+export function inventorySheetAoA(rows: InventoryTableRow[]): (string | number)[][] {
+  return [
+    [...SHIPPING_BOX_EXPORT_HEADERS],
+    ...rows.map((row) => [row.label, row.stock, row.needed, row.shortfall, row.key]),
   ];
 }
 
@@ -191,6 +262,7 @@ function emptyPreview(partial: Partial<ShippingBoxImportPreview> = {}): Shipping
     error: null,
     ignoredCapColumn: false,
     changes: [],
+    additions: [],
     unchanged: [],
     skipped: [],
     duplicateRows: [],
@@ -199,12 +271,34 @@ function emptyPreview(partial: Partial<ShippingBoxImportPreview> = {}): Shipping
   };
 }
 
+function matchCustomProduct(
+  idText: string,
+  typeText: string,
+  products: CustomInventoryProduct[],
+): CustomInventoryProduct | null {
+  const idNorm = normalizeShippingBoxToken(idText);
+  const idMatch = /^p-(\d+)$/.exec(idNorm);
+  if (idMatch) {
+    const found = products.find((product) => product.id === Number(idMatch[1]));
+    if (found) return found;
+  }
+  const typeNorm = normalizeShippingBoxToken(typeText);
+  if (!typeNorm) return null;
+  return products.find((product) => normalizeShippingBoxToken(product.name) === typeNorm) || null;
+}
+
+export function normalizeInventoryProductName(value: string): string {
+  return value.trim().replace(/\s+/g, ' ');
+}
+
 export function previewShippingBoxStockImport(
   matrix: unknown[][],
   current: ShippingBoxStockSource[],
+  products: CustomInventoryProduct[] = [],
 ): ShippingBoxImportPreview {
-  const rows = shippingBoxInventoryRows(current);
-  const byId = new Map(rows.map((row) => [row.boxId, row]));
+  const shippingRows = shippingBoxInventoryRows(current);
+  const customRows = customInventoryRows(products);
+  const shippingById = new Map(shippingRows.map((row) => [row.boxId, row]));
   const data = (matrix || []).filter((row) => Array.isArray(row));
   const first = data[0] || [];
   const headerKinds = new Map<HeaderKind | 'cap', number>();
@@ -216,12 +310,30 @@ export function previewShippingBoxStockImport(
   const hasIdentity = headerKinds.has('type') || headerKinds.has('id');
   const hasStock = headerKinds.has('stock');
   const headerLike = headerKinds.size > 0;
+  const unchangedNow = (): ShippingBoxImportPreview['unchanged'] => [
+    ...shippingRows.map((row) => ({
+      key: row.boxId,
+      label: row.label,
+      stock: row.stock,
+      needed: row.needed,
+      shortfall: row.shortfall,
+      reason: 'not_in_file' as const,
+    })),
+    ...customRows.map((row) => ({
+      key: row.key,
+      label: row.label,
+      stock: row.stock,
+      needed: row.needed,
+      shortfall: row.shortfall,
+      reason: 'not_in_file' as const,
+    })),
+  ];
 
   if (headerLike && (!hasIdentity || !hasStock)) {
     return emptyPreview({
       error: 'missing_columns',
       ignoredCapColumn,
-      unchanged: rows.map((row) => ({ ...row, reason: 'not_in_file' as const })),
+      unchanged: unchangedNow(),
       warnings: ignoredCapColumn ? ['cap_ignored'] : [],
     });
   }
@@ -237,10 +349,11 @@ export function previewShippingBoxStockImport(
 
   const warnings = new Set<ShippingBoxImportPreview['warnings'][number]>();
   if (ignoredCapColumn) warnings.add('cap_ignored');
-  if (useHeader && headerKinds.has('need')) warnings.add('need_ignored');
   if (useHeader && headerKinds.has('shortfall')) warnings.add('shortfall_ignored');
 
-  const pending = new Map<NestieeShippingBoxId, number>();
+  const pendingBoxes = new Map<NestieeShippingBoxId, number>();
+  const pendingProducts = new Map<number, { stock: number; needed: number }>();
+  const pendingCreates = new Map<string, InventoryImportAddition>();
   const skipped: ShippingBoxImportPreview['skipped'] = [];
   const duplicateRows: number[] = [];
 
@@ -249,47 +362,152 @@ export function previewShippingBoxStockImport(
     if (rowIsEmpty(row)) return;
     const typeText = typeCol >= 0 ? cellText(row[typeCol]) : '';
     const idText = idCol >= 0 ? cellText(row[idCol]) : '';
-    const boxId = matchShippingBox(idText, typeText);
     const label = typeText || idText || `Row ${rowNumber}`;
-    if (!boxId) {
-      skipped.push({ rowNumber, label, reason: 'unknown_box' });
-      return;
-    }
-    const parsed = parseStockCell(stockCol >= 0 ? row[stockCol] : '');
-    if (parsed.status === 'blank') {
-      skipped.push({ rowNumber, label: byId.get(boxId)?.label || label, reason: 'blank_stock' });
-      return;
-    }
-    if (parsed.status === 'bad') {
-      skipped.push({ rowNumber, label: byId.get(boxId)?.label || label, reason: 'invalid_stock' });
-      return;
-    }
-    if (pending.has(boxId)) duplicateRows.push(rowNumber);
-    pending.set(boxId, parsed.qty);
-
-    if (needCol >= 0 && cellText(row[needCol]) !== '') warnings.add('need_ignored');
+    const boxId = matchShippingBox(idText, typeText);
+    const parsedStock = parseStockCell(stockCol >= 0 ? row[stockCol] : '');
+    const needText = needCol >= 0 ? row[needCol] : '';
+    const parsedNeed = parseStockCell(needText);
     if (!useHeader && row.length > 3 && cellText(row[3]) !== '') warnings.add('shortfall_ignored');
+
+    if (boxId) {
+      const boxLabel = shippingById.get(boxId)?.label || label;
+      if (parsedStock.status === 'blank') {
+        skipped.push({ rowNumber, label: boxLabel, reason: 'blank_stock' });
+        return;
+      }
+      if (parsedStock.status === 'bad') {
+        skipped.push({ rowNumber, label: boxLabel, reason: 'invalid_stock' });
+        return;
+      }
+      if (parsedNeed.status === 'ok' || (parsedNeed.status === 'bad' && cellText(needText) !== '')) {
+        warnings.add('need_ignored');
+      }
+      if (pendingBoxes.has(boxId)) duplicateRows.push(rowNumber);
+      pendingBoxes.set(boxId, parsedStock.qty);
+      return;
+    }
+
+    const custom = matchCustomProduct(idText, typeText, products);
+    if (custom) {
+      if (parsedStock.status === 'blank') {
+        skipped.push({ rowNumber, label: custom.name, reason: 'blank_stock' });
+        return;
+      }
+      if (parsedStock.status === 'bad') {
+        skipped.push({ rowNumber, label: custom.name, reason: 'invalid_stock' });
+        return;
+      }
+      let needed = custom.needed;
+      if (parsedNeed.status === 'ok') needed = parsedNeed.qty;
+      else if (parsedNeed.status === 'bad' && cellText(needText) !== '') {
+        skipped.push({ rowNumber, label: custom.name, reason: 'invalid_need' });
+        return;
+      }
+      if (pendingProducts.has(custom.id)) duplicateRows.push(rowNumber);
+      pendingProducts.set(custom.id, { stock: parsedStock.qty, needed });
+      return;
+    }
+
+    const name = normalizeInventoryProductName(typeText);
+    if (!name || name.length > MAX_PRODUCT_NAME) {
+      skipped.push({ rowNumber, label, reason: 'invalid_name' });
+      return;
+    }
+    if (parsedStock.status === 'blank') {
+      skipped.push({ rowNumber, label: name, reason: 'blank_stock' });
+      return;
+    }
+    if (parsedStock.status === 'bad') {
+      skipped.push({ rowNumber, label: name, reason: 'invalid_stock' });
+      return;
+    }
+    let needed = 0;
+    if (parsedNeed.status === 'ok') needed = parsedNeed.qty;
+    else if (parsedNeed.status === 'bad' && cellText(needText) !== '') {
+      skipped.push({ rowNumber, label: name, reason: 'invalid_need' });
+      return;
+    }
+    const nameKey = normalizeShippingBoxToken(name);
+    if (pendingCreates.has(nameKey)) duplicateRows.push(rowNumber);
+    pendingCreates.set(nameKey, {
+      name,
+      stock: parsedStock.qty,
+      needed,
+      shortfall: shippingBoxShortfall(parsedStock.qty, needed),
+    });
   });
 
-  const changes: ShippingBoxImportPreview['changes'] = [];
+  const changes: InventoryImportChange[] = [];
   const unchanged: ShippingBoxImportPreview['unchanged'] = [];
-  for (const row of rows) {
-    if (!pending.has(row.boxId)) {
-      unchanged.push({ ...row, reason: 'not_in_file' });
+  for (const row of shippingRows) {
+    if (!pendingBoxes.has(row.boxId)) {
+      unchanged.push({
+        key: row.boxId,
+        label: row.label,
+        stock: row.stock,
+        needed: row.needed,
+        shortfall: row.shortfall,
+        reason: 'not_in_file',
+      });
       continue;
     }
-    const to = pending.get(row.boxId) as number;
-    if (to === row.stock) {
-      unchanged.push({ ...row, reason: 'same_stock' });
+    const toStock = pendingBoxes.get(row.boxId) as number;
+    if (toStock === row.stock) {
+      unchanged.push({
+        key: row.boxId,
+        label: row.label,
+        stock: row.stock,
+        needed: row.needed,
+        shortfall: row.shortfall,
+        reason: 'same_stock',
+      });
       continue;
     }
     changes.push({
-      boxId: row.boxId,
+      kind: 'shipping_box',
+      key: row.boxId,
       label: row.label,
-      from: row.stock,
-      to,
-      needed: row.needed,
-      shortfallAfter: shippingBoxShortfall(to, row.needed),
+      fromStock: row.stock,
+      toStock,
+      fromNeed: row.needed,
+      toNeed: row.needed,
+      shortfallAfter: shippingBoxShortfall(toStock, row.needed),
+    });
+  }
+  for (const row of customRows) {
+    const id = Number(row.key.slice(2));
+    const pending = pendingProducts.get(id);
+    if (!pending) {
+      unchanged.push({
+        key: row.key,
+        label: row.label,
+        stock: row.stock,
+        needed: row.needed,
+        shortfall: row.shortfall,
+        reason: 'not_in_file',
+      });
+      continue;
+    }
+    if (pending.stock === row.stock && pending.needed === row.needed) {
+      unchanged.push({
+        key: row.key,
+        label: row.label,
+        stock: row.stock,
+        needed: row.needed,
+        shortfall: row.shortfall,
+        reason: 'same_stock',
+      });
+      continue;
+    }
+    changes.push({
+      kind: 'custom',
+      key: row.key,
+      label: row.label,
+      fromStock: row.stock,
+      toStock: pending.stock,
+      fromNeed: row.needed,
+      toNeed: pending.needed,
+      shortfallAfter: shippingBoxShortfall(pending.stock, pending.needed),
     });
   }
 
@@ -297,6 +515,7 @@ export function previewShippingBoxStockImport(
     error: null,
     ignoredCapColumn,
     changes,
+    additions: Array.from(pendingCreates.values()),
     unchanged,
     skipped,
     duplicateRows,
@@ -327,4 +546,80 @@ export function parseShippingBoxStockUpdates(
     updates.push({ boxId: slot.id, quantity: quantity.qty });
   }
   return { ok: true, updates };
+}
+
+export type InventoryProductImportPayload = {
+  shippingUpdates: ShippingBoxStockUpdate[];
+  productUpdates: { id: number; quantity: number; needed: number }[];
+  productCreates: { name: string; quantity: number; needed: number }[];
+};
+
+function readQtyField(value: unknown): number | null {
+  const parsed = parseStockCell(value);
+  return parsed.status === 'ok' ? parsed.qty : null;
+}
+
+export function parseInventoryProductImport(
+  input: unknown,
+): { ok: true; payload: InventoryProductImportPayload } | { ok: false; error: string } {
+  if (!input || typeof input !== 'object') return { ok: false, error: 'Invalid update' };
+  const body = input as {
+    shippingUpdates?: unknown;
+    productUpdates?: unknown;
+    productCreates?: unknown;
+  };
+  const shippingParsed = Array.isArray(body.shippingUpdates) && body.shippingUpdates.length > 0
+    ? parseShippingBoxStockUpdates(body.shippingUpdates)
+    : { ok: true as const, updates: [] as ShippingBoxStockUpdate[] };
+  if (!shippingParsed.ok) return shippingParsed;
+
+  const productUpdates: InventoryProductImportPayload['productUpdates'] = [];
+  const seenIds = new Set<number>();
+  const updates = Array.isArray(body.productUpdates) ? body.productUpdates : [];
+  if (updates.length > 500) return { ok: false, error: 'Too many updates' };
+  for (const item of updates) {
+    if (!item || typeof item !== 'object') return { ok: false, error: 'Invalid update' };
+    const id = Number((item as { id?: unknown }).id);
+    if (!Number.isInteger(id) || id <= 0) return { ok: false, error: 'Invalid product' };
+    if (seenIds.has(id)) return { ok: false, error: `Duplicate product: ${id}` };
+    seenIds.add(id);
+    const quantity = readQtyField((item as { quantity?: unknown }).quantity);
+    const needed = readQtyField((item as { needed?: unknown }).needed);
+    if (quantity == null || needed == null) return { ok: false, error: 'Quantity must be a whole number ≥ 0' };
+    productUpdates.push({ id, quantity, needed });
+  }
+
+  const productCreates: InventoryProductImportPayload['productCreates'] = [];
+  const seenNames = new Set<string>();
+  const creates = Array.isArray(body.productCreates) ? body.productCreates : [];
+  if (creates.length > 200) return { ok: false, error: 'Too many new products' };
+  for (const item of creates) {
+    if (!item || typeof item !== 'object') return { ok: false, error: 'Invalid update' };
+    const name = normalizeInventoryProductName(String((item as { name?: unknown }).name || ''));
+    if (!name || name.length > MAX_PRODUCT_NAME) return { ok: false, error: 'Invalid product name' };
+    if (matchShippingBox('', name)) return { ok: false, error: `Product name matches a shipping box: ${name}` };
+    const nameKey = normalizeShippingBoxToken(name);
+    if (seenNames.has(nameKey)) return { ok: false, error: `Duplicate product: ${name}` };
+    seenNames.add(nameKey);
+    const quantity = readQtyField((item as { quantity?: unknown }).quantity);
+    const needed = readQtyField((item as { needed?: unknown }).needed);
+    if (quantity == null || needed == null) return { ok: false, error: 'Quantity must be a whole number ≥ 0' };
+    productCreates.push({ name, quantity, needed });
+  }
+
+  if (
+    shippingParsed.updates.length === 0 &&
+    productUpdates.length === 0 &&
+    productCreates.length === 0
+  ) {
+    return { ok: false, error: 'No updates' };
+  }
+  return {
+    ok: true,
+    payload: {
+      shippingUpdates: shippingParsed.updates,
+      productUpdates,
+      productCreates,
+    },
+  };
 }

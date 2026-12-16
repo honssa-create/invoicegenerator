@@ -5,6 +5,7 @@ import {
   roundRawQty,
   formatRawQty,
   kitchenStockQty,
+  type InventoryProductRow,
   type KitchenState,
   type KitchenOpenOrder,
   type KitchenNeedLine,
@@ -60,7 +61,12 @@ import {
   type NestieeShippingBoxId,
 } from './nestiee-order-demand';
 import { kitchenShortagesFromNeeds, type KitchenShortage } from './kitchen-ship-allocate';
-import { parseShippingBoxStockUpdates } from './shipping-box-inventory';
+import {
+  normalizeInventoryProductName,
+  normalizeShippingBoxToken,
+  parseInventoryProductImport,
+  parseShippingBoxStockUpdates,
+} from './shipping-box-inventory';
 import { planShipDeductions, planStewDeductions, type PlannedDeduction } from './deduction-rules';
 import { ensureKitchenDeductionRules, listDeductionRules } from './deduction-rules-server';
 import {
@@ -205,6 +211,20 @@ async function ensureShippingBoxRow(userId: number, boxId: string) {
   await db
     .prepare('INSERT OR IGNORE INTO kitchen_shipping_boxes (user_id, box_id, quantity) VALUES (?, ?, 0)')
     .run(userId, boxId);
+}
+
+export async function loadInventoryProducts(userId: number): Promise<InventoryProductRow[]> {
+  const rows = (await db
+    .prepare(
+      'SELECT id, name, quantity, needed FROM kitchen_inventory_products WHERE user_id = ? ORDER BY name, id',
+    )
+    .all(userId)) as { id: number; name: string; quantity: number; needed: number }[];
+  return rows.map((row) => ({
+    id: Number(row.id),
+    name: row.name,
+    quantity: Number(row.quantity) || 0,
+    needed: Number(row.needed) || 0,
+  }));
 }
 
 async function ensureAirColumnCapRow(userId: number, capId: string) {
@@ -711,7 +731,7 @@ function buildInventoryRows(
 
 export type KitchenInventorySlice = Pick<
   KitchenState,
-  'giftBoxes' | 'finished' | 'raw' | 'shippingBoxes' | 'airColumnCaps' | 'demand'
+  'giftBoxes' | 'finished' | 'raw' | 'shippingBoxes' | 'airColumnCaps' | 'demand' | 'inventoryProducts'
 >;
 
 export type KitchenInventoryDateOpts = {
@@ -857,11 +877,12 @@ export async function getInventorySlice(
   }));
 
   const fulfillments = await loadFulfillments(userId);
-  const [stock, unfinishedRaw, packagingOrders, openOrderSlice] = await Promise.all([
+  const [stock, unfinishedRaw, packagingOrders, openOrderSlice, inventoryProducts] = await Promise.all([
     loadStockMaps(userId, catalog),
     loadUnfinishedPrepRawDemand(userId, formulas),
     loadNestieeOrdersForPackagingStats(userId),
     loadOpenOrders(userId, fulfillments, catalog),
+    loadInventoryProducts(userId),
   ]);
   const { orders: openOrders, shippingDemand, airColumnCapDemand } = openOrderSlice;
   const demand = computeDemand(openOrders, formulas.giftBoxBoms, shippingDemand, airColumnCapDemand);
@@ -880,6 +901,7 @@ export async function getInventorySlice(
 
   return {
     demand,
+    inventoryProducts,
     ...buildInventoryRows(catalog, stock, demand, airColumnCapUsed),
   };
 }
@@ -941,9 +963,10 @@ export async function getState(userId: number, opts?: GetStateOptions): Promise<
       ? loadUnfinishedPrepRawDemand(userId, formulas)
       : Promise.resolve({} as Record<string, number>),
     getHolidayModeCached(userId),
+    includeInventory ? loadInventoryProducts(userId) : Promise.resolve([] as InventoryProductRow[]),
   ]);
 
-  const [openOrdersResult, [stock, movements, unfinishedRaw, holidayMode]] = await Promise.all([
+  const [openOrdersResult, [stock, movements, unfinishedRaw, holidayMode, inventoryProducts]] = await Promise.all([
     openOrdersPromise,
     independentPromise,
   ]);
@@ -963,6 +986,7 @@ export async function getState(userId: number, opts?: GetStateOptions): Promise<
     finished,
     raw,
     shippingBoxes,
+    inventoryProducts,
     airColumnCaps,
     demand,
     openOrders,
@@ -1845,6 +1869,129 @@ export async function adjustShippingBoxStocks(
     state: await getKitchenMutationState(ownerId, { isAdmin: true, catalogBundle: bundle }),
     applied: applied.map(({ boxId, from, to }) => ({ boxId, from, to })),
   };
+}
+
+/**
+ * Update shipping-box stock and create or update other inventory products.
+ * Products omitted from the payload are not changed and are not deleted.
+ */
+export async function applyInventoryProductImport(
+  ownerId: number,
+  actorId: number,
+  isAdmin: boolean,
+  input: unknown,
+): Promise<{ error?: string; state?: KitchenState; appliedCount?: number }> {
+  if (!isAdmin) return { error: 'Only admin can adjust stock' };
+  const parsed = parseInventoryProductImport(input);
+  if (!parsed.ok) return { error: parsed.error };
+
+  const bundle = await loadKitchenCatalog(ownerId);
+  const { catalog } = bundle;
+  await ensureSeed(ownerId, catalog);
+  const [stock, existing] = await Promise.all([
+    loadStockMaps(ownerId, catalog),
+    loadInventoryProducts(ownerId),
+  ]);
+  const byId = new Map(existing.map((product) => [product.id, product]));
+  const byName = new Map(existing.map((product) => [normalizeShippingBoxToken(product.name), product]));
+
+  for (const update of parsed.payload.productUpdates) {
+    if (!byId.has(update.id)) return { error: `Unknown product: ${update.id}` };
+  }
+
+  const productUpdates = new Map<number, { id: number; quantity: number; needed: number }>();
+  for (const update of parsed.payload.productUpdates) productUpdates.set(update.id, update);
+  const productCreates: { name: string; quantity: number; needed: number }[] = [];
+  for (const create of parsed.payload.productCreates) {
+    const found = byName.get(normalizeShippingBoxToken(create.name));
+    if (found) {
+      productUpdates.set(found.id, { id: found.id, quantity: create.quantity, needed: create.needed });
+    } else {
+      productCreates.push(create);
+    }
+  }
+
+  const shippingChanges = parsed.payload.shippingUpdates.filter(
+    (update) => (stock.shippingBoxes[update.boxId] || 0) !== update.quantity,
+  );
+  const customChanges = Array.from(productUpdates.values()).filter((update) => {
+    const current = byId.get(update.id);
+    return current != null && (current.quantity !== update.quantity || current.needed !== update.needed);
+  });
+  if (shippingChanges.length === 0 && customChanges.length === 0 && productCreates.length === 0) {
+    return {
+      state: await getKitchenMutationState(ownerId, { isAdmin: true, catalogBundle: bundle }),
+      appliedCount: 0,
+    };
+  }
+
+  const summaryLines = [
+    '產品庫存匯入',
+    ...shippingChanges.map((row) => {
+      const slot = NESTIEE_SHIPPING_BOX_SLOTS.find((candidate) => candidate.id === row.boxId);
+      const label = slot ? shippingBoxDisplayLabel(slot) : row.boxId;
+      return `${label}: ${stock.shippingBoxes[row.boxId] || 0} → ${row.quantity}`;
+    }),
+    ...customChanges.map((row) => {
+      const current = byId.get(row.id);
+      return `${current?.name || row.id}: 庫存 ${current?.quantity ?? 0} → ${row.quantity}，需要 ${current?.needed ?? 0} → ${row.needed}`;
+    }),
+    ...productCreates.map((row) => `新增 ${row.name}: 庫存 ${row.quantity}，需要 ${row.needed}`),
+  ];
+  const deltas: MovementDeltas = {
+    giftBoxDeltas: [],
+    finishedDeltas: [],
+    rawDeltas: [],
+    fulfillments: [],
+  };
+
+  await db.transaction(async () => {
+    for (const row of shippingChanges) {
+      await ensureShippingBoxRow(ownerId, row.boxId);
+      await db
+        .prepare('UPDATE kitchen_shipping_boxes SET quantity = ? WHERE user_id = ? AND box_id = ?')
+        .run(row.quantity, ownerId, row.boxId);
+    }
+    for (const row of customChanges) {
+      await db
+        .prepare(
+          'UPDATE kitchen_inventory_products SET quantity = ?, needed = ? WHERE user_id = ? AND id = ?',
+        )
+        .run(row.quantity, row.needed, ownerId, row.id);
+    }
+    for (const row of productCreates) {
+      await db
+        .prepare(
+          'INSERT INTO kitchen_inventory_products (user_id, name, quantity, needed) VALUES (?, ?, ?, ?)',
+        )
+        .run(ownerId, row.name, row.quantity, row.needed);
+    }
+    await insertMovement(
+      ownerId,
+      actorId,
+      'adjust_stock',
+      { summary: summaryLines.join('\n'), deltas, kind: 'inventory_product' },
+      null,
+    );
+  });
+
+  return {
+    state: await getKitchenMutationState(ownerId, { isAdmin: true, catalogBundle: bundle }),
+    appliedCount: shippingChanges.length + customChanges.length + productCreates.length,
+  };
+}
+
+export async function createInventoryProduct(
+  ownerId: number,
+  actorId: number,
+  isAdmin: boolean,
+  input: { name?: unknown; quantity?: unknown; needed?: unknown },
+): Promise<{ error?: string; state?: KitchenState }> {
+  const name = normalizeInventoryProductName(String(input.name || ''));
+  const needed = input.needed == null || input.needed === '' ? 0 : input.needed;
+  return applyInventoryProductImport(ownerId, actorId, isAdmin, {
+    productCreates: [{ name, quantity: input.quantity ?? 0, needed }],
+  });
 }
 
 /** Add finished bottles + consume raw from Kitchen Prep 完成燉製. */

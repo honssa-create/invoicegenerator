@@ -228,8 +228,8 @@ export default function KitchenUsedShippingBoxes(props: KitchenUsedShippingBoxes
 
       <p className="text-xs text-gray-500 mt-3">
         {bi(
-          'Need counts processing Nestiee orders. Shortfall = max(Need − Stock, 0). Adjust stock under Inventory → Shipping outer boxes.',
-          '「需要」為處理中燕窩訂單所需外箱；尚欠 = max(需要 − 庫存, 0)。庫存可在「庫存 → 物流外箱」設定。',
+          'Need counts processing Nestiee orders. Shortfall = max(Need − Stock, 0). Adjust stock under Inventory → Product inventory.',
+          '「需要」為處理中燕窩訂單所需外箱；尚欠 = max(需要 − 庫存, 0)。庫存可在「庫存 → 產品庫存」設定。',
         )}
       </p>
 

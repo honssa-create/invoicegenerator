@@ -1134,7 +1134,7 @@ function KitchenPageContent() {
           <div>
             <h2 className="font-semibold text-gray-900">{bi('Inventory', '庫存')}</h2>
             <p className="text-sm text-gray-500 mt-0.5">
-              {bi('Gift boxes · shipping boxes · finished bottles · raw materials', '禮盒 · 物流外箱 · 成品樽 · 原料')}
+              {bi('Gift boxes · products · finished bottles · raw materials', '禮盒 · 產品 · 成品樽 · 原料')}
             </p>
           </div>
           <span className="text-gray-400 text-lg shrink-0" aria-hidden>
@@ -1168,6 +1168,7 @@ function KitchenPageContent() {
       })()}
       <KitchenShippingBoxInventory
         boxes={state.shippingBoxes ?? []}
+        products={state.inventoryProducts ?? []}
         isAdmin={state.isAdmin}
         busy={busy}
         onAdjust={(box) =>

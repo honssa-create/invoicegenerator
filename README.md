@@ -152,6 +152,16 @@ Incremental WooCommerce, QuickBooks (if connected), and ClickUp (if API token + 
 1. Repo → Settings → Secrets and variables → Actions: add `APP_URL` (e.g. `https://your-app.up.railway.app`, no trailing slash required) and `CRON_SECRET` (same value as Railway).
 2. Actions → **Hub sync cron** → Run workflow once; confirm Order Hub “Last import” updates.
 
+## 網上訂單出貨 (`/woo-ship`)
+
+The page reads Nestiee orders already stored in InvoiceFlow (`source_platform = nestiee`, status `processing`). Those rows are written by the Nestiee WooCommerce import (`syncWooStore`).
+
+**更新訂單狀態** (top right) `POST /api/orders/woo-ship/sync` pulls Nestiee from WooCommerce for the signed-in org, then the page reloads. It does not import ClickUp.
+
+A Nestiee-only pull also runs at **09:30, 15:00, and 17:15 Asia/Hong_Kong** via [`.github/workflows/woo-ship-cron.yml`](.github/workflows/woo-ship-cron.yml). GitHub cron is UTC, and Hong Kong is UTC+8 all year, so the expressions are `30 1 * * *`, `0 7 * * *`, and `15 9 * * *`. It calls `GET /api/cron/woo-ship` with the same `APP_URL` and `CRON_SECRET` secrets as hub sync, and starts after the workflow is on `main`. No new Railway service is required for that.
+
+Railway cron is one expression per service, so those three times need three services if you also want them there. See [`services/cron-woo-ship/README.md`](services/cron-woo-ship/README.md). The 15-minute hub-sync cron still imports every configured Woo store, including Nestiee, when that service is deployed.
+
 ## Payment ledger (入帳紀錄)
 
 `/payment-ledger` lists Nestiee 婚宴回禮 payments (Paid Date, Amount, Order No., Notes, Link, attachment). Rows come from ClickUp task comments that look like payments and from the list’s payment custom fields (第一次／第二次 Payment date and amount, plus the Payment label). The same comment and the same installment are upserted, not inserted again.

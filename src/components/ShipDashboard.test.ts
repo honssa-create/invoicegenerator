@@ -2,7 +2,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { WooShipTable } from './ShipDashboard';
-import type { ShipChange, WooShipDay } from '@/lib/ship-dashboards';
+import { WOO_PROCESSING_BADGE_STYLE, type ShipChange, type WooShipDay } from '@/lib/ship-dashboards';
 
 const day: WooShipDay = {
   date: '2026-12-17',
@@ -79,6 +79,9 @@ describe('WooShipTable receipt-date mark', () => {
 
     expect(html).toContain('data-receipt-date-change="woo-9"');
     expect(html).toContain('bg-red-50');
+    expect(html).toContain(`background-color:${WOO_PROCESSING_BADGE_STYLE.backgroundColor}`);
+    expect(html).toContain(`color:${WOO_PROCESSING_BADGE_STYLE.color}`);
+    expect(html).toContain('Woo後台');
     expect(html).toContain('改收貨日期');
     expect(html).toContain('color:#c00');
     expect(html).toContain('line-through');

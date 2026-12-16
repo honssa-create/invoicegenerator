@@ -155,6 +155,14 @@ export interface ShippingBoxRow {
   needed: number;
 }
 
+/** User-added kitchen inventory product. Need is manual; there is no order-demand formula. */
+export interface InventoryProductRow {
+  id: number;
+  name: string;
+  quantity: number;
+  needed: number;
+}
+
 export interface AirColumnCapRow {
   capId: string;
   label: string;
@@ -236,6 +244,8 @@ export interface KitchenState {
   giftBoxes: GiftBoxRow[];
   finished: FinishedRow[];
   shippingBoxes: ShippingBoxRow[];
+  /** Optional so older bootstrap payloads still type-check. Loaded with the inventory slice. */
+  inventoryProducts?: InventoryProductRow[];
   airColumnCaps: AirColumnCapRow[];
   raw: RawRow[];
   demand: KitchenDemand;

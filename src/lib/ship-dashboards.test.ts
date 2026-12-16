@@ -1,0 +1,274 @@
+import { describe, expect, it } from 'vitest';
+import { OPS_TARGET_SHIP_OFFSET_DAYS } from './ops-updates';
+import { sectionForApiPath, sectionForPagePath } from './permissions';
+import {
+  WOO_CHANGE_PREVIEW_DAYS,
+  WOO_SHIP_OFFSET_DAYS,
+  buildWeddingShipBoard,
+  buildWooShipChangeDrafts,
+  buildWooShipDays,
+  compareWeddingWithWoo,
+  isWooProcessingStatus,
+  partitionWooChanges,
+  storedReceiptDate,
+  visibleWooChanges,
+  wooChangePreviewStart,
+  wooShipDateFromReceipt,
+  type ShipChange,
+  type WeddingOrderSide,
+  type WooShipOrderInput,
+} from './ship-dashboards';
+
+const TODAY = '2026-12-15';
+
+function wooOrder(partial: Partial<WooShipOrderInput> & Pick<WooShipOrderInput, 'id'>): WooShipOrderInput {
+  return {
+    orderNumber: String(partial.id),
+    name: '客人',
+    status: 'processing',
+    receiptDate: '2026-12-17',
+    address: '九龍',
+    ...partial,
+  };
+}
+
+function change(partial: Partial<ShipChange> & Pick<ShipChange, 'id' | 'eventDate'>): ShipChange {
+  return {
+    kind: 'address',
+    tag: '改地址',
+    orderNumber: '100',
+    customerName: '客人',
+    headline: '改地址',
+    orderId: 1,
+    localUrl: '/orders/1',
+    ...partial,
+  };
+}
+
+function side(partial: Partial<WeddingOrderSide> & Pick<WeddingOrderSide, 'orderId'>): WeddingOrderSide {
+  return {
+    orderNumber: '12327',
+    name: 'May',
+    status: '已跟客人確認基本資料',
+    receiptDate: '2026-12-17',
+    address: '九龍塘根德道5號',
+    phone: '6123 4567',
+    orderType: '燕窩回禮燉製',
+    ...partial,
+  };
+}
+
+describe('Woo ship date column', () => {
+  it('keeps the ops-updates offset at zero and uses minus one day only for this column', () => {
+    expect(OPS_TARGET_SHIP_OFFSET_DAYS).toBe(0);
+    expect(WOO_SHIP_OFFSET_DAYS).toBe(1);
+    expect(wooShipDateFromReceipt('2026-12-17')).toBe('2026-12-16');
+    expect(wooShipDateFromReceipt('2026-12-01')).toBe('2026-11-30');
+    expect(wooShipDateFromReceipt('2026-01-01')).toBe('2025-12-31');
+    expect(wooShipDateFromReceipt('')).toBe('');
+    expect(wooShipDateFromReceipt('not-a-date')).toBe('');
+  });
+
+  it('reads the stored receipt date without shifting a timezone', () => {
+    expect(storedReceiptDate({ due_date: '2026-12-16', client_delivery_date: '2026-12-17' }, null)).toBe('2026-12-16');
+    expect(storedReceiptDate({ client_delivery_date: '2026-12-17' }, '2026-12-18')).toBe('2026-12-17');
+    expect(wooShipDateFromReceipt(storedReceiptDate({ due_date: '2026-12-17' }, null))).toBe('2026-12-16');
+  });
+});
+
+describe('Woo processing filter', () => {
+  it('lists only processing orders and groups them by ship date', () => {
+    const board = buildWooShipDays([
+      wooOrder({ id: 1, orderNumber: '200', receiptDate: '2026-12-17', status: 'processing' }),
+      wooOrder({ id: 2, orderNumber: '100', receiptDate: '2026-12-17', status: 'Processing' }),
+      wooOrder({ id: 3, status: 'shipped', receiptDate: '2026-12-17' }),
+      wooOrder({ id: 4, status: 'completed' }),
+      wooOrder({ id: 5, status: 'on-hold' }),
+      wooOrder({ id: 6, status: 'pending payment' }),
+      wooOrder({ id: 7, status: '處理中' }),
+      wooOrder({ id: 8, orderNumber: '300', receiptDate: '', status: 'processing' }),
+      wooOrder({ id: 9, orderNumber: '50', receiptDate: '2026-12-16', status: 'processing' }),
+    ]);
+
+    expect(isWooProcessingStatus('processing')).toBe(true);
+    expect(isWooProcessingStatus('處理中')).toBe(false);
+    expect(board.days.map((day) => day.date)).toEqual(['2026-12-15', '2026-12-16']);
+    expect(board.days[0].rows.map((row) => row.orderNumber)).toEqual(['50']);
+    expect(board.days[0].rows[0]).toMatchObject({
+      shipDate: '2026-12-15',
+      receiptDate: '2026-12-16',
+      statusLabel: '處理中',
+    });
+    expect(board.days[1].heading).toBe('12月16日（2單）');
+    expect(board.days[1].rows.map((row) => row.orderNumber)).toEqual(['100', '200']);
+    expect(board.undated.map((row) => row.orderNumber)).toEqual(['300']);
+    expect(board.undated[0].shipDate).toBe('');
+  });
+});
+
+describe('Woo change preview', () => {
+  const changes = [
+    change({ id: 'today', eventDate: '2026-12-15', headline: '今日改地址' }),
+    change({ id: 'y', eventDate: '2026-12-14', kind: 'delivery_date', tag: '改收貨日期', headline: '改收貨日期' }),
+    change({ id: 'two', eventDate: '2026-12-13', headline: '兩日前' }),
+    change({ id: 'three', eventDate: '2026-12-12', headline: '三日前' }),
+    change({ id: 'old', eventDate: '2026-11-01', headline: '更早' }),
+  ];
+
+  it('keeps the last 3 days collapsed until expand, then offers earlier changes', () => {
+    expect(WOO_CHANGE_PREVIEW_DAYS).toBe(3);
+    expect(wooChangePreviewStart(TODAY)).toBe('2026-12-13');
+
+    const collapsed = visibleWooChanges(changes, TODAY, { expanded: false, showOlder: false });
+    expect(collapsed.visible).toEqual([]);
+    expect(collapsed.recent.map((row) => row.id)).toEqual(['today', 'y', 'two']);
+    expect(collapsed.older.map((row) => row.id)).toEqual(['three', 'old']);
+
+    const expanded = visibleWooChanges(changes, TODAY, { expanded: true, showOlder: false });
+    expect(expanded.visible.map((row) => row.id)).toEqual(['today', 'y', 'two']);
+    expect(expanded.visible.map((row) => row.eventDate)).toEqual(['2026-12-15', '2026-12-14', '2026-12-13']);
+
+    const more = visibleWooChanges(changes, TODAY, { expanded: true, showOlder: true });
+    expect(more.visible.map((row) => row.id)).toEqual(['today', 'y', 'two', 'three', 'old']);
+  });
+
+  it('drafts address and receipt-date changes and ignores an unchanged sync', () => {
+    expect(
+      buildWooShipChangeDrafts({
+        previousAddress: '九龍 舊址',
+        nextAddress: '九龍  舊址',
+        previousReceiptDate: '2026-12-17',
+        nextReceiptDate: '2026-12-17',
+      }),
+    ).toEqual([]);
+
+    expect(
+      buildWooShipChangeDrafts({
+        previousAddress: '九龍舊址',
+        nextAddress: '九龍新址',
+        previousReceiptDate: '2026-12-16',
+        nextReceiptDate: '2026-12-17',
+      }),
+    ).toEqual([
+      {
+        tag: '改地址',
+        headline: '改地址：九龍舊址 → 九龍新址',
+        signature: 'addr:九龍新址',
+      },
+      {
+        tag: '改收貨日期',
+        headline: '改收貨日期：2026-12-16 → 2026-12-17',
+        signature: 'date:2026-12-17',
+      },
+    ]);
+  });
+
+  it('puts a change from exactly three days ago outside the preview window', () => {
+    const parts = partitionWooChanges(
+      [change({ id: 'edge', eventDate: '2026-12-12' }), change({ id: 'in', eventDate: '2026-12-13' })],
+      TODAY,
+    );
+    expect(parts.recent.map((row) => row.id)).toEqual(['in']);
+    expect(parts.older.map((row) => row.id)).toEqual(['edge']);
+  });
+});
+
+describe('wedding ClickUp vs WooCommerce mismatches', () => {
+  it('marks a stored date difference, including the UTC-stored ClickUp example', () => {
+    const clickup = side({
+      orderId: 1,
+      orderNumber: '12327',
+      receiptDate: '2026-12-16',
+      address: '九龍塘根德道5號',
+    });
+    const woo = side({
+      orderId: 2,
+      orderNumber: '#12327',
+      status: 'processing',
+      receiptDate: '2026-12-17',
+      address: '九龍塘根德道5號',
+      orderType: 'Nestiee 燕窩訂單',
+    });
+    const mismatches = compareWeddingWithWoo(clickup, [woo]);
+    expect(mismatches).toEqual([
+      {
+        code: 'receipt_date',
+        reason: '收貨日期不符：ClickUp 2026-12-16，WooCommerce 2026-12-17',
+      },
+    ]);
+  });
+
+  it('does not invent a mismatch when both stored dates are the same UTC day', () => {
+    const clickup = side({ orderId: 1, receiptDate: '2026-12-16', address: '九龍 塘' });
+    const woo = side({ orderId: 2, status: 'processing', receiptDate: '2026-12-16', address: '九龍  塘' });
+    expect(compareWeddingWithWoo(clickup, [woo])).toEqual([]);
+  });
+
+  it('marks a missing Woo order, an address difference, and a phone difference', () => {
+    expect(compareWeddingWithWoo(side({ orderId: 1, orderNumber: '' }), [])).toEqual([
+      { code: 'missing_order_number', reason: 'ClickUp 沒有 Order #，無法對照 WooCommerce' },
+    ]);
+    expect(compareWeddingWithWoo(side({ orderId: 1, orderNumber: '12327' }), [])).toEqual([
+      { code: 'missing_woo', reason: 'WooCommerce 沒有單號 #12327' },
+    ]);
+    const reasons = compareWeddingWithWoo(side({ orderId: 1, address: '中環', phone: '61234567' }), [
+      side({ orderId: 9, status: 'processing', address: '尖沙咀', phone: '6999 0000' }),
+    ]);
+    expect(reasons.map((row) => row.code)).toEqual(['address', 'phone']);
+  });
+
+  it('lists unshipped wedding orders by receipt date and flags 資料不符', () => {
+    const board = buildWeddingShipBoard(
+      [
+        side({ orderId: 1, orderNumber: '12327', receiptDate: '2026-12-17', status: '包裝完成 (WINNIE - 2星期前)' }),
+        side({
+          orderId: 2,
+          orderNumber: '12000',
+          receiptDate: '2026-12-16',
+          address: '舊址',
+          status: '已封箱待寄出',
+        }),
+        side({ orderId: 3, orderNumber: '999', receiptDate: '', status: 'OPEN' }),
+        side({ orderId: 4, orderNumber: '1', receiptDate: '2026-12-10', status: '已交給司機/寄出' }),
+        side({ orderId: 5, orderNumber: '2', orderType: 'Nestiee 燕窩訂單', status: 'processing' }),
+      ],
+      [
+        side({
+          orderId: 90,
+          orderNumber: '12327',
+          status: 'processing',
+          receiptDate: '2026-12-17',
+          orderType: 'Nestiee 燕窩訂單',
+        }),
+        side({
+          orderId: 91,
+          orderNumber: '12000',
+          status: 'processing',
+          receiptDate: '2026-12-16',
+          address: '新址',
+          orderType: 'Nestiee 燕窩訂單',
+        }),
+      ],
+    );
+
+    expect(board.days.map((day) => day.date)).toEqual(['2026-12-16', '2026-12-17']);
+    expect(board.days[0].rows[0].consistent).toBe(false);
+    expect(board.days[0].rows[0].mismatches.map((row) => row.code)).toEqual(['address']);
+    expect(board.days[1].rows[0].consistent).toBe(true);
+    expect(board.days[1].heading).toBe('12月17日（1單）');
+    expect(board.undated.map((row) => row.orderNumber)).toEqual(['999']);
+    expect(board.undated[0].mismatches[0].code).toBe('missing_woo');
+    expect(board.mismatchCount).toBe(2);
+    expect(board.days.flatMap((day) => day.rows).map((row) => row.orderId)).not.toContain(4);
+  });
+});
+
+describe('ship dashboard routes', () => {
+  it('keeps the new pages on the orders permission and leaves /ops-updates in place', () => {
+    expect(sectionForPagePath('/ops-updates')).toBe('orders');
+    expect(sectionForPagePath('/woo-ship')).toBe('orders');
+    expect(sectionForPagePath('/wedding-ship')).toBe('orders');
+    expect(sectionForApiPath('/api/orders/woo-ship')).toBe('orders');
+    expect(sectionForApiPath('/api/orders/wedding-ship')).toBe('orders');
+  });
+});

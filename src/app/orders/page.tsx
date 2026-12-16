@@ -261,9 +261,8 @@ function OrdersPageContent() {
       })
       .finally(() => {
         setLoading(false);
-        loadNestieeDemand();
       });
-  }, [buildOrdersListQuery, loadNestieeDemand]);
+  }, [buildOrdersListQuery]);
 
   useEffect(() => {
     load();

@@ -1,0 +1,436 @@
+/**
+ * Ship dashboards for Nestiee Woo processing orders and ClickUp wedding orders.
+ *
+ * 寄出日期 on the Woo dashboard is the stored receipt date minus one calendar day.
+ * That display offset is independent of OPS_TARGET_SHIP_OFFSET_DAYS (今日送貨 / 明日送貨
+ * on /ops-updates use the delivery date itself).
+ *
+ * Wedding 資料不符 compares dates already stored on the order. It does not call
+ * clickUpMsToDateYmd and does not convert time zones. A ClickUp unix-ms field that
+ * was saved as the UTC date (for example 17/12/2026 04:00 HKT stored as 2026-12-16)
+ * will disagree with a WooCommerce calendar date of 2026-12-17 and show up here.
+ */
+
+import {
+  isOrderShipped,
+  isWeddingGiftOrderType,
+  WEDDING_GIFT_ORDER_TYPE,
+} from './orders';
+import { formatCalendarDayLabel, normalizeIsoDate, resolveTargetShipDate } from './ops-updates';
+import { addCalendarDays } from './wedding-gift-confirmation';
+
+/** Days subtracted from the receipt date for the Woo dashboard 寄出日期 column only. */
+export const WOO_SHIP_OFFSET_DAYS = 1;
+
+/** Nestiee status Vanessa calls 處理中. */
+export const WOO_PROCESSING_STATUS = 'processing';
+
+/** Inclusive Hong Kong days shown before the "show earlier" control. Today counts as day 1. */
+export const WOO_CHANGE_PREVIEW_DAYS = 3;
+
+export const WOO_SHIP_PAGE_PATH = '/woo-ship';
+export const WEDDING_SHIP_PAGE_PATH = '/wedding-ship';
+
+const WOO_SOURCE_PLATFORMS = new Set(['nestiee', 'honour', 'honour_en', 'cupmoka']);
+
+export function isWooSourcePlatform(platform: string | null | undefined): boolean {
+  return WOO_SOURCE_PLATFORMS.has(String(platform || '').trim());
+}
+
+export function isWooProcessingStatus(status: string | null | undefined): boolean {
+  return String(status || '').trim().toLowerCase() === WOO_PROCESSING_STATUS;
+}
+
+/** Receipt / 收貨日期 already stored on the order. No timezone conversion. */
+export function storedReceiptDate(
+  fields: Record<string, unknown> | null | undefined,
+  dueColumn?: string | null,
+): string {
+  return resolveTargetShipDate(fields, dueColumn, 0).deliveryDate;
+}
+
+/** Woo dashboard 寄出日期: stored receipt date minus one day. Blank when the receipt date is blank. */
+export function wooShipDateFromReceipt(receiptDate: string | null | undefined): string {
+  const day = normalizeIsoDate(receiptDate);
+  if (!day) return '';
+  return addCalendarDays(day, -WOO_SHIP_OFFSET_DAYS);
+}
+
+export function comparableOrderNumber(value: string | null | undefined): string {
+  return String(value || '')
+    .replace(/^#/, '')
+    .trim()
+    .toLowerCase();
+}
+
+export function comparableAddress(value: string | null | undefined): string {
+  return String(value || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+export function comparablePhone(value: string | null | undefined): string {
+  return String(value || '').replace(/\D/g, '');
+}
+
+function clipText(value: string, max = 80): string {
+  const text = String(value || '').replace(/\s+/g, ' ').trim();
+  if (!text) return '空白';
+  if (text.length <= max) return text;
+  return `${text.slice(0, max)}…`;
+}
+
+export interface WooShipOrderInput {
+  id: number;
+  orderNumber: string;
+  name: string;
+  status: string;
+  receiptDate: string;
+  address: string;
+  sourceUrl?: string;
+}
+
+export interface WooShipRow {
+  orderId: number;
+  orderNumber: string;
+  name: string;
+  status: string;
+  statusLabel: '處理中';
+  shipDate: string;
+  receiptDate: string;
+  address: string;
+  localUrl: string;
+  sourceUrl: string;
+}
+
+export interface WooShipDay {
+  date: string;
+  heading: string;
+  rows: WooShipRow[];
+}
+
+function compareOrderNumbers(a: string, b: string): number {
+  return a.localeCompare(b, 'en', { numeric: true });
+}
+
+function toWooRow(order: WooShipOrderInput): WooShipRow {
+  const receiptDate = normalizeIsoDate(order.receiptDate);
+  return {
+    orderId: order.id,
+    orderNumber: String(order.orderNumber || '').replace(/^#/, '').trim() || String(order.id),
+    name: String(order.name || '').trim() || '—',
+    status: WOO_PROCESSING_STATUS,
+    statusLabel: '處理中',
+    shipDate: wooShipDateFromReceipt(receiptDate),
+    receiptDate,
+    address: String(order.address || '').trim(),
+    localUrl: `/orders/${order.id}`,
+    sourceUrl: String(order.sourceUrl || ''),
+  };
+}
+
+/**
+ * Processing Nestiee orders only, grouped by 寄出日期 (receipt minus 1 day), earliest day first.
+ * Orders with no receipt date stay in `undated` and are not given a ship date.
+ */
+export function buildWooShipDays(orders: WooShipOrderInput[]): { days: WooShipDay[]; undated: WooShipRow[] } {
+  const dated = new Map<string, WooShipRow[]>();
+  const undated: WooShipRow[] = [];
+  for (const order of orders) {
+    if (!isWooProcessingStatus(order.status)) continue;
+    const row = toWooRow(order);
+    if (!row.shipDate) {
+      undated.push(row);
+      continue;
+    }
+    const list = dated.get(row.shipDate) || [];
+    list.push(row);
+    dated.set(row.shipDate, list);
+  }
+  const days = Array.from(dated.entries())
+    .sort((a, b) => (a[0] < b[0] ? -1 : 1))
+    .map(([date, rows]) => ({
+      date,
+      heading: formatCalendarDayLabel(date, rows.length),
+      rows: rows.sort((a, b) => compareOrderNumbers(a.orderNumber, b.orderNumber)),
+    }));
+  undated.sort((a, b) => compareOrderNumbers(a.orderNumber, b.orderNumber));
+  return { days, undated };
+}
+
+export type WooChangeKind = 'address' | 'delivery_date' | 'ship_date';
+
+export interface ShipChange {
+  id: string;
+  eventDate: string;
+  kind: WooChangeKind;
+  tag: string;
+  orderNumber: string;
+  customerName: string;
+  headline: string;
+  orderId: number | null;
+  localUrl: string;
+}
+
+export interface WooChangeDraft {
+  tag: '改地址' | '地址更新' | '改收貨日期';
+  headline: string;
+  signature: string;
+}
+
+/** Diff a Nestiee order update. Repeat syncs of the same resulting value share a signature. */
+export function buildWooShipChangeDrafts(input: {
+  previousAddress?: string | null;
+  nextAddress?: string | null;
+  previousReceiptDate?: string | null;
+  nextReceiptDate?: string | null;
+}): WooChangeDraft[] {
+  const drafts: WooChangeDraft[] = [];
+  const beforeAddress = comparableAddress(input.previousAddress);
+  const afterAddress = comparableAddress(input.nextAddress);
+  if (beforeAddress !== afterAddress) {
+    const shownBefore = clipText(String(input.previousAddress || ''));
+    const shownAfter = clipText(String(input.nextAddress || ''));
+    const firstFill = !beforeAddress && Boolean(afterAddress);
+    drafts.push({
+      tag: firstFill ? '地址更新' : '改地址',
+      headline: firstFill ? `地址更新：${shownAfter}` : `改地址：${shownBefore} → ${shownAfter}`,
+      signature: `addr:${afterAddress}`,
+    });
+  }
+  const beforeDate = normalizeIsoDate(input.previousReceiptDate);
+  const afterDate = normalizeIsoDate(input.nextReceiptDate);
+  if (beforeDate !== afterDate && (beforeDate || afterDate)) {
+    drafts.push({
+      tag: '改收貨日期',
+      headline: `改收貨日期：${beforeDate || '空白'} → ${afterDate || '空白'}`,
+      signature: `date:${afterDate}`,
+    });
+  }
+  return drafts;
+}
+
+export function wooChangePreviewStart(today: string, previewDays = WOO_CHANGE_PREVIEW_DAYS): string {
+  const end = normalizeIsoDate(today);
+  if (!end) return '';
+  const days = Math.max(1, previewDays);
+  return addCalendarDays(end, -(days - 1));
+}
+
+function changeSort(a: ShipChange, b: ShipChange): number {
+  if (a.eventDate !== b.eventDate) return a.eventDate < b.eventDate ? 1 : -1;
+  return a.id < b.id ? 1 : -1;
+}
+
+/**
+ * Last `previewDays` calendar days, including today. Older changes stay out of the
+ * collapsed preview. A missing date is treated as older so it is not shown as recent.
+ * A future event date stays with the preview so it is not hidden behind "earlier".
+ */
+export function partitionWooChanges(
+  changes: ShipChange[],
+  today: string,
+  previewDays = WOO_CHANGE_PREVIEW_DAYS,
+): { recent: ShipChange[]; older: ShipChange[] } {
+  const start = wooChangePreviewStart(today, previewDays);
+  const recent: ShipChange[] = [];
+  const older: ShipChange[] = [];
+  for (const change of changes) {
+    const day = normalizeIsoDate(change.eventDate);
+    if (!start || !day || day < start) older.push(change);
+    else recent.push(change);
+  }
+  recent.sort(changeSort);
+  older.sort(changeSort);
+  return { recent, older };
+}
+
+/**
+ * Collapsed view shows no change rows. Expanding shows the last 3 days.
+ * `showOlder` is the extra control for changes before that window.
+ */
+export function visibleWooChanges(
+  changes: ShipChange[],
+  today: string,
+  view: { expanded: boolean; showOlder: boolean },
+  previewDays = WOO_CHANGE_PREVIEW_DAYS,
+): { recent: ShipChange[]; older: ShipChange[]; visible: ShipChange[] } {
+  const parts = partitionWooChanges(changes, today, previewDays);
+  if (!view.expanded) return { ...parts, visible: [] };
+  return {
+    ...parts,
+    visible: view.showOlder ? [...parts.recent, ...parts.older] : parts.recent,
+  };
+}
+
+export interface WeddingOrderSide {
+  orderId: number;
+  orderNumber: string;
+  name: string;
+  status: string;
+  receiptDate: string;
+  address: string;
+  phone: string;
+  orderType?: string;
+  sourceUrl?: string;
+}
+
+export interface WeddingMismatch {
+  code: 'missing_order_number' | 'missing_woo' | 'ambiguous_woo' | 'receipt_date' | 'address' | 'phone' | 'woo_shipped';
+  reason: string;
+}
+
+export interface WeddingShipRow {
+  orderId: number;
+  orderNumber: string;
+  name: string;
+  status: string;
+  receiptDate: string;
+  address: string;
+  phone: string;
+  localUrl: string;
+  sourceUrl: string;
+  wooOrderId: number | null;
+  wooOrderNumber: string;
+  wooStatus: string;
+  consistent: boolean;
+  mismatches: WeddingMismatch[];
+}
+
+export interface WeddingShipDay {
+  date: string;
+  heading: string;
+  rows: WeddingShipRow[];
+}
+
+export function weddingOrderNeedsShip(order: { status?: string | null; orderType?: string | null }): boolean {
+  const orderType = String(order.orderType || WEDDING_GIFT_ORDER_TYPE);
+  if (!isWeddingGiftOrderType(orderType)) return false;
+  return !isOrderShipped({ status: String(order.status || ''), fields: { order_type: orderType } });
+}
+
+function wooStatusLooksShipped(status: string): boolean {
+  const value = status.trim().toLowerCase();
+  return value === 'shipped' || value === 'completed' || value === 'delivered';
+}
+
+/**
+ * Compare one ClickUp wedding order with WooCommerce rows that share its order number.
+ * Dates are the stored YYYY-MM-DD strings. Equal strings match even when a ClickUp
+ * timestamp would have been the next Hong Kong calendar day.
+ */
+export function compareWeddingWithWoo(clickup: WeddingOrderSide, wooMatches: WeddingOrderSide[]): WeddingMismatch[] {
+  const orderNumber = comparableOrderNumber(clickup.orderNumber);
+  if (!orderNumber) {
+    return [{ code: 'missing_order_number', reason: 'ClickUp 沒有 Order #，無法對照 WooCommerce' }];
+  }
+  if (wooMatches.length === 0) {
+    return [{ code: 'missing_woo', reason: `WooCommerce 沒有單號 #${orderNumber}` }];
+  }
+  if (wooMatches.length > 1) {
+    return [
+      {
+        code: 'ambiguous_woo',
+        reason: `WooCommerce 有 ${wooMatches.length} 張相同單號 #${orderNumber}，未能確定對哪一張`,
+      },
+    ];
+  }
+  const woo = wooMatches[0];
+  const reasons: WeddingMismatch[] = [];
+  const clickupDate = normalizeIsoDate(clickup.receiptDate);
+  const wooDate = normalizeIsoDate(woo.receiptDate);
+  if (clickupDate !== wooDate) {
+    reasons.push({
+      code: 'receipt_date',
+      reason: `收貨日期不符：ClickUp ${clickupDate || '空白'}，WooCommerce ${wooDate || '空白'}`,
+    });
+  }
+  const clickupAddress = comparableAddress(clickup.address);
+  const wooAddress = comparableAddress(woo.address);
+  if (clickupAddress !== wooAddress) {
+    reasons.push({
+      code: 'address',
+      reason: `送貨地址不符：ClickUp「${clipText(clickup.address)}」，WooCommerce「${clipText(woo.address)}」`,
+    });
+  }
+  const clickupPhone = comparablePhone(clickup.phone);
+  const wooPhone = comparablePhone(woo.phone);
+  if (clickupPhone && wooPhone && clickupPhone !== wooPhone) {
+    reasons.push({
+      code: 'phone',
+      reason: `電話不符：ClickUp ${clipText(clickup.phone, 40)}，WooCommerce ${clipText(woo.phone, 40)}`,
+    });
+  }
+  if (wooStatusLooksShipped(woo.status)) {
+    reasons.push({
+      code: 'woo_shipped',
+      reason: `WooCommerce 狀態是${woo.status.trim()}，ClickUp 仍列為待寄`,
+    });
+  }
+  return reasons;
+}
+
+export function buildWeddingShipBoard(
+  clickupOrders: WeddingOrderSide[],
+  wooOrders: WeddingOrderSide[],
+): { days: WeddingShipDay[]; undated: WeddingShipRow[]; mismatchCount: number } {
+  const wooByNumber = new Map<string, WeddingOrderSide[]>();
+  for (const woo of wooOrders) {
+    const key = comparableOrderNumber(woo.orderNumber);
+    if (!key) continue;
+    const list = wooByNumber.get(key) || [];
+    list.push(woo);
+    wooByNumber.set(key, list);
+  }
+
+  const dated = new Map<string, WeddingShipRow[]>();
+  const undated: WeddingShipRow[] = [];
+  let mismatchCount = 0;
+
+  for (const order of clickupOrders) {
+    if (!weddingOrderNeedsShip(order)) continue;
+    const key = comparableOrderNumber(order.orderNumber);
+    const matches = key ? wooByNumber.get(key) || [] : [];
+    const mismatches = compareWeddingWithWoo(order, matches);
+    if (mismatches.length) mismatchCount += 1;
+    const woo = matches.length === 1 ? matches[0] : null;
+    const receiptDate = normalizeIsoDate(order.receiptDate);
+    const row: WeddingShipRow = {
+      orderId: order.orderId,
+      orderNumber: key || String(order.orderNumber || '').trim() || String(order.orderId),
+      name: String(order.name || '').trim() || '—',
+      status: String(order.status || '').trim() || '—',
+      receiptDate,
+      address: String(order.address || '').trim(),
+      phone: String(order.phone || '').trim(),
+      localUrl: `/orders/${order.orderId}`,
+      sourceUrl: String(order.sourceUrl || ''),
+      wooOrderId: woo?.orderId ?? null,
+      wooOrderNumber: woo ? comparableOrderNumber(woo.orderNumber) : '',
+      wooStatus: woo ? String(woo.status || '').trim() : '',
+      consistent: mismatches.length === 0,
+      mismatches,
+    };
+    if (!receiptDate) {
+      undated.push(row);
+      continue;
+    }
+    const list = dated.get(receiptDate) || [];
+    list.push(row);
+    dated.set(receiptDate, list);
+  }
+
+  const sortRows = (rows: WeddingShipRow[]) =>
+    rows.sort((a, b) => compareOrderNumbers(a.orderNumber, b.orderNumber));
+
+  const days = Array.from(dated.entries())
+    .sort((a, b) => (a[0] < b[0] ? -1 : 1))
+    .map(([date, rows]) => ({
+      date,
+      heading: formatCalendarDayLabel(date, rows.length),
+      rows: sortRows(rows),
+    }));
+  sortRows(undated);
+  return { days, undated, mismatchCount };
+}

@@ -38,6 +38,8 @@ import {
   type WooLineItemLike,
 } from './orders';
 import { extractWooWaybill } from './ops-updates';
+import { storedReceiptDate } from './ship-dashboards';
+import { recordWooShipChanges } from './ship-dashboards-server';
 import { getOrder } from './order-server';
 import { trySyncCustomerFromOrderRecord } from './customer-server';
 import { getWooStoreConfigs } from './woocommerce';
@@ -481,16 +483,29 @@ export async function upsertHubOrder(
       existing.id,
       userId
     );
+    const previousAddress = existing.shipping_address || '';
+    const nextAddress = (shippingAddress?.trim() || existing.shipping_address || '').trim();
     await recordGiftOpsUpdate(
       userId,
       existing.id,
       false,
       input,
-      existing.shipping_address || '',
-      (shippingAddress?.trim() || existing.shipping_address || '').trim(),
+      previousAddress,
+      nextAddress,
       previousFields,
       fields,
     );
+    if (input.source_platform === 'nestiee') {
+      await recordWooShipChanges(userId, {
+        orderId: existing.id,
+        orderNumber: input.external_po_number?.trim() || input.original_order_id,
+        customerName: input.customer_name,
+        previousAddress,
+        nextAddress,
+        previousReceiptDate: storedReceiptDate(previousFields),
+        nextReceiptDate: storedReceiptDate(fields),
+      });
+    }
     await syncCustomerAfterHubOrder(userId, existing.id);
     await applyHubShipKitchenAllocation(userId, existing.id, {
       status: previousStatus,

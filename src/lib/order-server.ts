@@ -7,7 +7,7 @@ import {
   orderListQueryForDashboardCards,
   type OrderListQuery,
 } from './order-list-filters';
-import { countOrderListDashboard } from './order-list-dashboard';
+import { buildOrdersListAggregateSql, countOrderListDashboard } from './order-list-dashboard';
 import type { OrderDashboardCounts } from './orders';
 import { getActivities, logActivity as logActivityUnified } from './activity';
 import { getInvoiceWithDetails, getLinkedInvoiceSummaryForOrder } from './invoices';
@@ -468,6 +468,54 @@ export async function listOrdersPage(
 ): Promise<OrderListPage> {
   const limit = Math.min(5000, Math.max(1, opts.limit ?? 200));
   const offset = Math.max(0, opts.offset ?? 0);
+  // Payment ledger filters are a different WHERE than the dashboard cards.
+  // The orders UI path (no payment month / payment-field filter) is one scan.
+  if (!opts.paymentMonth && !opts.withPaymentFields) {
+    return listOrdersPageAggregate(userId, opts, limit, offset);
+  }
+  return listOrdersPageSeparate(userId, opts, limit, offset);
+}
+
+async function listOrdersPageAggregate(
+  userId: number,
+  opts: ListOrdersSummaryOpts,
+  limit: number,
+  offset: number,
+): Promise<OrderListPage> {
+  const { sql, params } = buildOrdersListAggregateSql(
+    userId,
+    opts.listQuery ?? {},
+    LIST_FIELD_SQL,
+    { limit, offset },
+  );
+  const rows = (await db.prepare(sql).all(...params)) as Array<
+    LeanOrderRow & {
+      id: number | null;
+      dash_total: number | null;
+      dash_unshipped: number | null;
+      dash_urgent: number | null;
+      list_total: number | null;
+    }
+  >;
+  const first = rows[0];
+  const dashboard: OrderDashboardCounts = {
+    total: Number(first?.dash_total) || 0,
+    unshipped: Number(first?.dash_unshipped) || 0,
+    urgent: Number(first?.dash_urgent) || 0,
+  };
+  const total = Number(first?.list_total) || 0;
+  let orders = rows.filter((row) => row.id != null).map(leanRowToOrder);
+  if (opts.includeFiles) orders = await attachOrderFiles(orders);
+  else if (opts.includeFileListMeta !== false) orders = await attachOrderListFileMeta(orders);
+  return { orders, total, limit, offset, dashboard };
+}
+
+async function listOrdersPageSeparate(
+  userId: number,
+  opts: ListOrdersSummaryOpts,
+  limit: number,
+  offset: number,
+): Promise<OrderListPage> {
   const { whereExtra, params } = buildListWhere(userId, opts);
   const listQuery = opts.listQuery ?? {};
 

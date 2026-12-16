@@ -1,10 +1,10 @@
 /**
  * 營運更新及異常 — pure rules. No database and no writes to Woo or ClickUp.
  *
- * Target ship date = Woo 收貨日 (delivery / receipt date) minus OPS_TARGET_SHIP_OFFSET_DAYS.
- * Vanessa's note 「如早一個仲未寄出就要置頂」 is read as "ship the day before the delivery
- * date". That offset is not locked. It is NOT the other ops rule
- * (latest ship = arrival date minus 2 days).
+ * 今日送貨 / 明日送貨 use the order delivery date (客人送貨日期 / 收貨日) itself.
+ * OPS_TARGET_SHIP_OFFSET_DAYS is 0, so that date is not shifted back a day.
+ * A staff `ops_target_ship_date` still wins. This is not the kitchen / 燉燕窩
+ * rule (latest ship = arrival date minus 2 days).
  *
  * OPS_OVERDUE_CUTOFF_HOUR is an unconfirmed in-page highlight only. Nothing is emailed,
  * webhooked, or sent to WhatsApp.
@@ -12,8 +12,11 @@
 
 import { addCalendarDays } from './wedding-gift-confirmation';
 
-/** Days subtracted from the Woo delivery / 收貨日 to get the target ship date. */
-export const OPS_TARGET_SHIP_OFFSET_DAYS = 1;
+/**
+ * Days subtracted from the delivery date for 今日送貨 / 明日送貨.
+ * Zero marks the delivery date itself. A caller may still pass another offset.
+ */
+export const OPS_TARGET_SHIP_OFFSET_DAYS = 0;
 
 /**
  * Unconfirmed afternoon cutoff in Asia/Hong_Kong. After this hour, today's still-unshipped
@@ -453,7 +456,7 @@ export interface OpsBoardRow {
   status?: string;
   /** HH:MM when the gift event stored a clock time. */
   eventTime?: string;
-  /** Target ship date (YYYY-MM-DD) from the order. Empty when the order has no delivery date. */
+  /** Delivery date, or a staff ops_target_ship_date. Empty when neither is set. */
   shipDate?: string;
 }
 
@@ -527,7 +530,7 @@ export interface OpsFeedRow {
   orderLabel: string;
   sourceUrl: string;
   sample: boolean;
-  /** Target ship date. Empty when unknown — those rows are not marked 今日送貨 / 明日送貨. */
+  /** Delivery date, or a staff override. Empty rows are not marked 今日送貨 / 明日送貨. */
   shipDate: string;
 }
 
@@ -659,8 +662,8 @@ export const OPS_SHIP_FOCUS_LABEL: Record<OpsShipFocus, string> = {
 };
 
 /**
- * Target ship date against the Hong Kong calendar day. No date means no callout.
- * `today` is already an Asia/Hong_Kong YYYY-MM-DD (see `hkClock`).
+ * Delivery date (or a staff override) against the Hong Kong calendar day.
+ * No date means no callout. `today` is already an Asia/Hong_Kong YYYY-MM-DD (see `hkClock`).
  */
 export function opsShipWindow(shipDate: string | null | undefined, today: string): '' | OpsShipFocus {
   const day = normalizeIsoDate(shipDate);

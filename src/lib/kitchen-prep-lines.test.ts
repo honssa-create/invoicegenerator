@@ -286,6 +286,73 @@ describe('session pot limits', () => {
     expect(prepSessionCardTitle('2026-10-27', 'PM')).toBe('2026-10-27 星期二 · 下午批次');
     expect(prepSessionCardTitle('2026-10-27', null)).toBe('2026-10-27 星期二 · 未設定');
   });
+
+  it('splits PM into PM1 and PM2 when the same order code has two single-flavor cards', () => {
+    const orders = [
+      {
+        id: 404,
+        stewing_date: '2026-12-10',
+        schedule_slot: 'PM' as const,
+        order_code: '#12129',
+        status: 'not_started',
+        capacity: '45g',
+        qty_osmanthus: 65,
+        qty_red_date: 65,
+        qty_rock_sugar: 0,
+      },
+      {
+        id: 430,
+        stewing_date: '2026-12-10',
+        schedule_slot: 'PM' as const,
+        order_code: '#12327',
+        status: 'scheduled',
+        capacity: '75g_big_belly',
+        qty_osmanthus: 0,
+        qty_red_date: 105,
+        qty_rock_sugar: 0,
+      },
+      {
+        id: 431,
+        stewing_date: '2026-12-10',
+        schedule_slot: 'PM' as const,
+        order_code: '#12327',
+        status: 'scheduled',
+        capacity: '75g_big_belly',
+        qty_osmanthus: 105,
+        qty_red_date: 0,
+        qty_rock_sugar: 0,
+      },
+      {
+        id: 100,
+        stewing_date: '2026-12-10',
+        schedule_slot: 'AM' as const,
+        order_code: '#AM-1',
+        status: 'scheduled',
+        capacity: '45g',
+        qty_osmanthus: 10,
+        qty_red_date: 0,
+        qty_rock_sugar: 0,
+      },
+    ];
+    const sorted = sortPrepOrdersForBoard(orders, 'stewing_date', 'asc');
+    const days = groupPrepDaysForBoard(sorted);
+    expect(days).toHaveLength(1);
+    expect(days[0].sessions.map((session) => session.sessionKey)).toEqual([
+      '2026-12-10|AM',
+      '2026-12-10|PM|PM1',
+      '2026-12-10|PM|PM2',
+      '2026-12-10|PM|PM-legacy',
+    ]);
+    expect(days[0].sessions[1].pmTurn).toBe('PM1');
+    expect(days[0].sessions[1].orders.map((order) => order.id)).toEqual([430]);
+    expect(days[0].sessions[2].pmTurn).toBe('PM2');
+    expect(days[0].sessions[2].orders.map((order) => order.id)).toEqual([431]);
+    expect(days[0].sessions[3].pmTurn).toBeNull();
+    expect(days[0].sessions[3].orders.map((order) => order.id)).toEqual([404]);
+    expect(prepSessionCardTitle('2026-12-10', 'PM', 'PM1')).toBe('2026-12-10 星期四 · PM1');
+    expect(prepSessionCardTitle('2026-12-10', 'PM', 'PM2')).toBe('2026-12-10 星期四 · PM2');
+    expect(prepSessionCardTitle('2026-12-10', 'PM')).toBe('2026-12-10 星期四 · 下午批次');
+  });
 });
 
 function formulasWithWater(

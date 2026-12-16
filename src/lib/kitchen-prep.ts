@@ -176,6 +176,10 @@ export const PREP_SCHEDULE_SLOT_LABELS: Record<PrepScheduleSlot, string> = {
   PM: '下午 PM',
 };
 
+/** Afternoon stewing turn when one customer order is split across two PM prep cards (sheet PM1 / PM2). */
+export const PREP_PM_TURNS = ['PM1', 'PM2'] as const;
+export type PrepPmTurn = (typeof PREP_PM_TURNS)[number];
+
 /** Accepts AM/PM in any case. Anything else, including blank, is unset. */
 export function parsePrepScheduleSlot(raw: unknown): PrepScheduleSlot | null {
   if (typeof raw !== 'string') return null;
@@ -240,11 +244,53 @@ export function prepDayCardTitle(stewingDate: string): string {
 export function prepSessionCardTitle(
   stewingDate: string,
   slot: PrepScheduleSlot | null | undefined,
+  pmTurn?: PrepPmTurn | null,
 ): string {
   const head = prepDateWithWeekday(stewingDate);
+  if (pmTurn === 'PM1' || pmTurn === 'PM2') return `${head} · ${pmTurn}`;
   if (slot === 'AM') return `${head} · 上午批次`;
   if (slot === 'PM') return `${head} · 下午批次`;
   return `${head} · 未設定`;
+}
+
+/** Count flavor columns with qty > 0 across all capacity lines. */
+export function prepOrderActiveFlavorCount(order: PrepLineSource): number {
+  let osmanthus = 0;
+  let redDate = 0;
+  let rockSugar = 0;
+  for (const line of prepOrderLines(order)) {
+    osmanthus += Math.max(0, line.qty_osmanthus || 0);
+    redDate += Math.max(0, line.qty_red_date || 0);
+    rockSugar += Math.max(0, line.qty_rock_sugar || 0);
+  }
+  return [osmanthus, redDate, rockSugar].filter((n) => n > 0).length;
+}
+
+/**
+ * When the same customer order (#12327) appears as two PM prep cards with one flavor each,
+ * map the earlier row to PM1 and the later row to PM2 (same order as resolvePrepBatch -01/-02).
+ */
+export function assignPrepPmTurns<
+  T extends PrepLineSource & { id: number; order_code: string },
+>(orders: T[]): Map<number, PrepPmTurn> {
+  const byKey = new Map<string, T[]>();
+  for (const order of orders) {
+    const key = prepCustomerOrderKey(order.order_code);
+    if (!key) continue;
+    const list = byKey.get(key);
+    if (list) list.push(order);
+    else byKey.set(key, [order]);
+  }
+  const out = new Map<number, PrepPmTurn>();
+  for (const list of Array.from(byKey.values())) {
+    if (list.length !== 2) continue;
+    const sorted = [...list].sort((a, b) => a.id - b.id);
+    if (prepOrderActiveFlavorCount(sorted[0]) !== 1) continue;
+    if (prepOrderActiveFlavorCount(sorted[1]) !== 1) continue;
+    out.set(sorted[0].id, 'PM1');
+    out.set(sorted[1].id, 'PM2');
+  }
+  return out;
 }
 
 /** One print job for every prep sheet in a session group. Ids stay in board order. */
@@ -1708,8 +1754,74 @@ export interface PrepBoardGroup<T> {
   sessionKey: string;
   stewingDate: string;
   scheduleSlot: PrepScheduleSlot | null;
+  /** Set when this PM block is PM1 or PM2; null for AM, unset, or legacy PM (e.g. multi-flavor). */
+  pmTurn?: PrepPmTurn | null;
   orders: T[];
   summary: PrepSessionSummary;
+}
+
+function splitPmBoardGroup<
+  T extends PrepLineSource & {
+    id: number;
+    order_code: string;
+    stewing_date: string;
+    schedule_slot?: string | null;
+  },
+>(group: PrepBoardGroup<T>): PrepBoardGroup<T>[] {
+  if (group.scheduleSlot !== 'PM' || group.orders.length === 0) return [group];
+
+  const turns = assignPrepPmTurns(group.orders);
+  const hasPm1 = group.orders.some((order) => turns.get(order.id) === 'PM1');
+  const hasPm2 = group.orders.some((order) => turns.get(order.id) === 'PM2');
+  if (!hasPm1 || !hasPm2) return [group];
+
+  const pm1: T[] = [];
+  const pm2: T[] = [];
+  const rest: T[] = [];
+  for (const order of group.orders) {
+    const turn = turns.get(order.id);
+    if (turn === 'PM1') pm1.push(order);
+    else if (turn === 'PM2') pm2.push(order);
+    else rest.push(order);
+  }
+
+  const build = (orders: T[], pmTurn: PrepPmTurn | null, keySuffix: string): PrepBoardGroup<T> => {
+    const [summary] = summarizePrepSessions(orders);
+    return {
+      sessionKey: `${group.sessionKey}|${keySuffix}`,
+      stewingDate: group.stewingDate,
+      scheduleSlot: group.scheduleSlot,
+      pmTurn,
+      orders,
+      summary:
+        summary ??
+        ({
+          sessionKey: `${group.sessionKey}|${keySuffix}`,
+          stewingDate: group.stewingDate,
+          scheduleSlot: group.scheduleSlot,
+          lines: [],
+          potBuckets: [],
+        } satisfies PrepSessionSummary),
+    };
+  };
+
+  const out: PrepBoardGroup<T>[] = [];
+  if (pm1.length) out.push(build(pm1, 'PM1', 'PM1'));
+  if (pm2.length) out.push(build(pm2, 'PM2', 'PM2'));
+  if (rest.length) out.push(build(rest, null, 'PM-legacy'));
+  return out;
+}
+
+/** Split a PM session into PM1 / PM2 / legacy afternoon blocks when data supports it. */
+export function expandPrepBoardGroupsForPmTurns<
+  T extends PrepLineSource & {
+    id: number;
+    order_code: string;
+    stewing_date: string;
+    schedule_slot?: string | null;
+  },
+>(groups: PrepBoardGroup<T>[]): PrepBoardGroup<T>[] {
+  return groups.flatMap((group) => splitPmBoardGroup(group));
 }
 
 /** Date → AM / PM / unset groups. Input order is the group order and the row order. */
@@ -1756,11 +1868,16 @@ export interface PrepBoardDay<T> {
 
 /** Calendar days wrapping the AM / PM / unset session groups. Input order is kept. */
 export function groupPrepDaysForBoard<
-  T extends PrepLineSource & { stewing_date: string; schedule_slot?: string | null },
+  T extends PrepLineSource & {
+    id: number;
+    order_code: string;
+    stewing_date: string;
+    schedule_slot?: string | null;
+  },
 >(orders: T[]): PrepBoardDay<T>[] {
   const days: PrepBoardDay<T>[] = [];
   const index = new Map<string, PrepBoardDay<T>>();
-  for (const session of groupPrepOrdersForBoard(orders)) {
+  for (const session of expandPrepBoardGroupsForPmTurns(groupPrepOrdersForBoard(orders))) {
     let day = index.get(session.stewingDate);
     if (!day) {
       day = { stewingDate: session.stewingDate, sessions: [], orders: [] };

@@ -1238,6 +1238,59 @@ describe.skipIf(!hasDb)('syncPaymentLedger', () => {
     expect(afterThird[0].category).toBe('燕窩');
     expect(afterThird[0].payment_method).toBe('支票');
   });
+
+  it('does not remember a task or advance the watermark when comment fetch fails', async () => {
+    const db = (await import('./db')).default;
+    const { syncPaymentLedger } = await import('./payment-ledger-server');
+    const taskRow = {
+      ...shirley,
+      id: 'comment-fail-task',
+      date_updated: '1',
+    };
+    let commentsFail = true;
+    let fetches = 0;
+    const client = {
+      async listPage(page: number, opts?: { date_updated_gt?: string }) {
+        if (opts?.date_updated_gt) return { tasks: [], hasMore: false };
+        if (page > 0) return { tasks: [], hasMore: false };
+        return { tasks: [taskRow], hasMore: false };
+      },
+      async comments() {
+        fetches += 1;
+        if (commentsFail) throw new Error('comments down');
+        return [fullPaymentComment];
+      },
+    };
+
+    const first = await syncPaymentLedger(TEST_USER_ID, client);
+    expect(first.errors.join(' ')).toContain('comments down');
+    const remembered = await db
+      .prepare('SELECT comments_checked_at FROM payment_ledger_tasks WHERE user_id = ? AND task_id = ?')
+      .get(TEST_USER_ID, taskRow.id);
+    expect(remembered).toBeUndefined();
+    const watermark = await db
+      .prepare(
+        `SELECT last_synced_at FROM integration_sync_state
+         WHERE user_id = ? AND provider = 'clickup' AND store_key = 'payment_ledger_watermark'`,
+      )
+      .get(TEST_USER_ID);
+    expect(watermark).toBeUndefined();
+
+    commentsFail = false;
+    const second = await syncPaymentLedger(TEST_USER_ID, client);
+    expect(second.errors).toEqual([]);
+    expect(fetches).toBe(2);
+    const rows = await db
+      .prepare('SELECT COUNT(*)::int AS n FROM payment_ledger WHERE user_id = ? AND clickup_task_id = ?')
+      .get(TEST_USER_ID, taskRow.id) as { n: number };
+    expect(Number(rows.n)).toBeGreaterThan(0);
+    const again = await syncPaymentLedger(TEST_USER_ID, client);
+    expect(again.comment_fetches).toBe(0);
+    const still = await db
+      .prepare('SELECT COUNT(*)::int AS n FROM payment_ledger WHERE user_id = ? AND clickup_task_id = ?')
+      .get(TEST_USER_ID, taskRow.id) as { n: number };
+    expect(Number(still.n)).toBe(Number(rows.n));
+  });
 });
 
 const REPAIR_USER_ID = 99942;

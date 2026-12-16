@@ -109,7 +109,11 @@ export default function WooShipPage() {
         {loading && !page ? (
           <p className="px-4 py-6 text-sm text-gray-500 sm:px-5">載入中…</p>
         ) : (
-          <WooShipTable days={page?.days || []} undated={page?.undated || []} />
+          <WooShipTable
+            days={page?.days || []}
+            undated={page?.undated || []}
+            changes={page?.changes || []}
+          />
         )}
       </section>
     </AppLayout>

@@ -4,6 +4,8 @@ import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { formatMonthDay } from '@/lib/ops-updates';
 import {
+  latestReceiptDateChangesByOrder,
+  receiptDateChangeForRow,
   visibleWooChanges,
   WOO_CHANGE_PREVIEW_DAYS,
   WOO_PROCESSING_BADGE_STYLE,
@@ -170,7 +172,16 @@ function addressCell(address: string) {
   );
 }
 
-export function WooShipTable({ days, undated }: { days: WooShipDay[]; undated: WooShipRow[] }) {
+export function WooShipTable({
+  days,
+  undated,
+  changes = [],
+}: {
+  days: WooShipDay[];
+  undated: WooShipRow[];
+  changes?: ShipChange[];
+}) {
+  const dateChanges = useMemo(() => latestReceiptDateChangesByOrder(changes), [changes]);
   const sections = [
     ...days.map((day) => ({ key: day.date, heading: day.heading, rows: day.rows })),
     ...(undated.length
@@ -199,12 +210,37 @@ export function WooShipTable({ days, undated }: { days: WooShipDay[]; undated: W
                 </tr>
               </thead>
               <tbody>
-                {section.rows.map((row) => (
-                  <tr key={row.orderId} className="border-t border-gray-100">
+                {section.rows.map((row) => {
+                  const mark = receiptDateChangeForRow(row, dateChanges);
+                  return (
+                    <tr
+                      key={row.orderId}
+                      data-receipt-date-change={mark ? mark.changeId : undefined}
+                      className={`border-t border-gray-100 ${mark ? 'bg-red-50' : ''}`}
+                    >
                     <td className="whitespace-nowrap px-4 py-2 font-medium text-gray-900 sm:px-5">
                       {row.shipDate ? formatMonthDay(row.shipDate) : '—'}
                     </td>
-                    <td className="whitespace-nowrap px-3 py-2">{row.receiptDate ? formatMonthDay(row.receiptDate) : '—'}</td>
+                    <td className="px-3 py-2">
+                      <div className="whitespace-nowrap">{row.receiptDate ? formatMonthDay(row.receiptDate) : '—'}</div>
+                      {mark && (
+                        <div
+                          className="mt-1 inline-flex items-center gap-1 whitespace-nowrap rounded bg-white px-1.5 py-0.5 text-xs"
+                          title={mark.eventDate ? `${mark.eventDate} 改收貨日期` : '改收貨日期'}
+                        >
+                          <span className="font-bold" style={{ color: '#c00' }}>
+                            改收貨日期
+                          </span>
+                          <span className="text-gray-400 line-through">
+                            {mark.fromDate ? formatMonthDay(mark.fromDate) : '空白'}
+                          </span>
+                          <span aria-hidden>→</span>
+                          <span className="font-bold" style={{ color: '#c00' }}>
+                            {mark.toDate ? formatMonthDay(mark.toDate) : '空白'}
+                          </span>
+                        </div>
+                      )}
+                    </td>
                     <td className="whitespace-nowrap px-3 py-2">{orderLink(row.localUrl, `#${row.orderNumber}`)}</td>
                     <td className="whitespace-nowrap px-3 py-2">{row.name}</td>
                     <td className="whitespace-nowrap px-3 py-2">
@@ -218,8 +254,9 @@ export function WooShipTable({ days, undated }: { days: WooShipDay[]; undated: W
                     </td>
                     <td className="px-3 py-2 text-gray-700">{addressCell(row.address)}</td>
                     <td className="whitespace-nowrap px-3 py-2 pr-4 sm:pr-5">{wooAdminLink(row.sourceUrl, row.orderNumber)}</td>
-                  </tr>
-                ))}
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

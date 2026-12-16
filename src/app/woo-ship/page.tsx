@@ -5,6 +5,7 @@ import AppLayout from '@/components/AppLayout';
 import { ShipDashboardLinks, WooChangePanel, WooShipTable } from '@/components/ShipDashboard';
 import { useAuth } from '@/components/AuthProvider';
 import type { ShipChange, WooShipDay, WooShipRow } from '@/lib/ship-dashboards';
+import { WOO_SHIP_SYNC_API } from '@/lib/woo-ship-schedule';
 
 interface WooShipPageData {
   today: string;
@@ -51,14 +52,13 @@ export default function WooShipPage() {
     setSyncNote('');
     setError('');
     try {
-      const res = await fetch('/api/orders/ops-updates/sync', { method: 'POST' });
+      const res = await fetch(WOO_SHIP_SYNC_API, { method: 'POST' });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || '同步失敗');
-      if (data.ok === false) setSyncNote('');
-      else {
-        const errors = (data.results || []).flatMap((row: { errors?: string[] }) => row.errors || []);
-        setSyncNote(errors.length ? errors.slice(0, 3).join(' ') : '已從 nestiee / ClickUp 更新訂單。');
-      }
+      if (!res.ok || data.ok === false) throw new Error(data.error || '同步失敗');
+      const result = data.result as { fetched?: number; inserted?: number; updated?: number; errors?: string[] } | null;
+      const errors = result?.errors || [];
+      const summary = `已從 WooCommerce（nestiee）更新。讀取 ${result?.fetched ?? 0}，新增 ${result?.inserted ?? 0}，更新 ${result?.updated ?? 0}。`;
+      setSyncNote(errors.length ? `${summary} ${errors.slice(0, 3).join(' ')}` : summary);
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : '同步失敗');
@@ -73,7 +73,7 @@ export default function WooShipPage() {
         <div>
           <h1 className="page-title">網上訂單出貨</h1>
           <p className="mt-1 text-sm text-gray-500">
-            只列出狀態是處理中的訂單。寄出日期是收貨日期減 1 日。
+            只列出狀態是處理中的訂單。寄出日期是收貨日期減 1 日。每日 09:30、15:00、17:15（香港時間）自動從 WooCommerce 更新。
             {page ? ` 共 ${page.orderCount} 單。` : ''}
           </p>
         </div>

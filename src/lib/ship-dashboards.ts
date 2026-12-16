@@ -25,6 +25,16 @@ export const WOO_SHIP_OFFSET_DAYS = 1;
 /** Nestiee status Vanessa calls 處理中. */
 export const WOO_PROCESSING_STATUS = 'processing';
 
+/**
+ * WooCommerce admin badge for Processing (`.order-status.status-processing`).
+ * Background `#c6e1c6`, text `#5b841b`. The orders list uses a different amber
+ * for the same stored status; this pair is only the /woo-ship badge.
+ */
+export const WOO_PROCESSING_BADGE_STYLE = {
+  backgroundColor: '#c6e1c6',
+  color: '#5b841b',
+} as const;
+
 /** Inclusive Hong Kong days shown before the "show earlier" control. Today counts as day 1. */
 export const WOO_CHANGE_PREVIEW_DAYS = 3;
 

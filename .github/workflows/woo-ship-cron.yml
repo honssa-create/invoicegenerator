@@ -1,0 +1,41 @@
+name: Woo ship sync
+
+on:
+  schedule:
+    # Asia/Hong_Kong is UTC+8 year-round. GitHub Actions cron is UTC.
+    # 09:30 HKT
+    - cron: '30 1 * * *'
+    # 15:00 HKT
+    - cron: '0 7 * * *'
+    # 17:15 HKT
+    - cron: '15 9 * * *'
+  workflow_dispatch:
+
+jobs:
+  woo-ship:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Sync Nestiee WooCommerce for /woo-ship
+        env:
+          APP_URL: ${{ secrets.APP_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          set -euo pipefail
+          if [ -z "${APP_URL:-}" ] || [ -z "${CRON_SECRET:-}" ]; then
+            echo "Missing GitHub secrets: APP_URL and/or CRON_SECRET"
+            exit 1
+          fi
+          BASE="${APP_URL%/}"
+          HTTP_CODE=$(curl -sS --max-time 600 -o /tmp/woo-ship-cron-body.json -w '%{http_code}' \
+            -H "Authorization: Bearer ${CRON_SECRET}" \
+            "${BASE}/api/cron/woo-ship")
+          echo "HTTP ${HTTP_CODE}"
+          cat /tmp/woo-ship-cron-body.json
+          echo
+          case "${HTTP_CODE}" in
+            2??) ;;
+            *)
+              echo "Woo ship sync failed with HTTP ${HTTP_CODE}"
+              exit 1
+              ;;
+          esac

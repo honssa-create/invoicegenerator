@@ -6,6 +6,7 @@ import { formatMonthDay } from '@/lib/ops-updates';
 import {
   visibleWooChanges,
   WOO_CHANGE_PREVIEW_DAYS,
+  WOO_PROCESSING_BADGE_STYLE,
   type ShipChange,
   type WeddingShipDay,
   type WeddingShipRow,
@@ -144,6 +145,21 @@ function ChangeGroups({ groups }: { groups: [string, ShipChange[]][] }) {
   );
 }
 
+function wooAdminLink(url: string, orderNumber: string) {
+  if (!url) return <span className="text-gray-400">—</span>;
+  return (
+    <a
+      href={url}
+      target="_blank"
+      rel="noreferrer"
+      className="font-medium text-brand-700 hover:underline"
+      aria-label={`在 Woo 後台開啟 #${orderNumber}`}
+    >
+      開啟
+    </a>
+  );
+}
+
 function addressCell(address: string) {
   const text = address.trim();
   if (!text) return <span className="text-gray-400">—</span>;
@@ -178,7 +194,8 @@ export function WooShipTable({ days, undated }: { days: WooShipDay[]; undated: W
                   <th className="px-3 py-2">單號</th>
                   <th className="px-3 py-2">客人</th>
                   <th className="px-3 py-2">狀態</th>
-                  <th className="px-3 py-2 pr-4 sm:pr-5">送貨地址</th>
+                  <th className="px-3 py-2">送貨地址</th>
+                  <th className="px-3 py-2 pr-4 sm:pr-5">Woo後台</th>
                 </tr>
               </thead>
               <tbody>
@@ -191,11 +208,16 @@ export function WooShipTable({ days, undated }: { days: WooShipDay[]; undated: W
                     <td className="whitespace-nowrap px-3 py-2">{orderLink(row.localUrl, `#${row.orderNumber}`)}</td>
                     <td className="whitespace-nowrap px-3 py-2">{row.name}</td>
                     <td className="whitespace-nowrap px-3 py-2">
-                      <span className="rounded bg-[#FEF3C7] px-2 py-0.5 text-xs font-bold text-[#B45309]">
+                      <span
+                        className="rounded px-2 py-0.5 text-xs font-bold"
+                        style={WOO_PROCESSING_BADGE_STYLE}
+                        data-status="processing"
+                      >
                         {row.statusLabel}
                       </span>
                     </td>
-                    <td className="px-3 py-2 pr-4 text-gray-700 sm:pr-5">{addressCell(row.address)}</td>
+                    <td className="px-3 py-2 text-gray-700">{addressCell(row.address)}</td>
+                    <td className="whitespace-nowrap px-3 py-2 pr-4 sm:pr-5">{wooAdminLink(row.sourceUrl, row.orderNumber)}</td>
                   </tr>
                 ))}
               </tbody>

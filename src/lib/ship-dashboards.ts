@@ -1,9 +1,13 @@
 /**
  * Ship dashboards for Nestiee Woo processing orders and ClickUp wedding orders.
  *
- * 寄出日期 on the Woo dashboard is the stored receipt date minus one calendar day.
- * That display offset is independent of OPS_TARGET_SHIP_OFFSET_DAYS (今日送貨 / 明日送貨
- * on /ops-updates use the delivery date itself).
+ * 寄出日期 on the Woo dashboard is display-only. Tuesday–Friday 收貨日期 ship one
+ * calendar day earlier. Saturday, Sunday, and Monday 收貨日期 ship on the Friday
+ * immediately before that Hong Kong calendar day. The list groups by that ship date,
+ * so those three receipt days share one Friday group.
+ * That display rule is independent of OPS_TARGET_SHIP_OFFSET_DAYS (今日送貨 / 明日送貨
+ * on /ops-updates use the delivery date itself). Wedding 回禮出貨 groups by 收貨日期
+ * and does not use this offset.
  *
  * Wedding 資料不符 compares dates already stored on the order. It does not call
  * clickUpMsToDateYmd and does not convert time zones. A ClickUp unix-ms field that
@@ -20,8 +24,14 @@ import {
 import { formatCalendarDayLabel, normalizeIsoDate, resolveTargetShipDate } from './ops-updates';
 import { addCalendarDays } from './wedding-gift-confirmation';
 
-/** Days subtracted from the receipt date for the Woo dashboard 寄出日期 column only. */
+/**
+ * Days subtracted from a Tuesday–Friday receipt date for the Woo dashboard 寄出日期
+ * column only. Saturday, Sunday, and Monday use the previous Friday instead.
+ */
 export const WOO_SHIP_OFFSET_DAYS = 1;
+
+/** JS weekday: 0 Sunday, 1 Monday, 6 Saturday. Those receipts ship on Friday. */
+const WOO_FRIDAY_SHIP_WEEKDAYS = new Set([0, 1, 6]);
 
 /** Nestiee status Vanessa calls 處理中. */
 export const WOO_PROCESSING_STATUS = 'processing';
@@ -60,10 +70,25 @@ export function storedReceiptDate(
   return resolveTargetShipDate(fields, dueColumn, 0).deliveryDate;
 }
 
-/** Woo dashboard 寄出日期: stored receipt date minus one day. Blank when the receipt date is blank. */
+/** Weekday of a YYYY-MM-DD calendar day. The stored date is already the Hong Kong day. */
+function calendarWeekday(isoDate: string): number {
+  const [year, month, day] = isoDate.split('-').map(Number);
+  return new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+}
+
+/**
+ * Woo dashboard 寄出日期 from the stored 收貨日期. Blank when the receipt date is blank.
+ * Saturday, Sunday, and Monday → the Friday immediately before.
+ * Any other weekday → that receipt date minus one calendar day.
+ */
 export function wooShipDateFromReceipt(receiptDate: string | null | undefined): string {
   const day = normalizeIsoDate(receiptDate);
   if (!day) return '';
+  const weekday = calendarWeekday(day);
+  if (WOO_FRIDAY_SHIP_WEEKDAYS.has(weekday)) {
+    const daysBackToFriday = (weekday - 5 + 7) % 7;
+    return addCalendarDays(day, -daysBackToFriday);
+  }
   return addCalendarDays(day, -WOO_SHIP_OFFSET_DAYS);
 }
 
@@ -148,7 +173,8 @@ function isUndatedWeddingWooOrder(order: WooShipOrderInput): boolean {
 }
 
 /**
- * Processing Nestiee orders only, grouped by 寄出日期 (receipt minus 1 day), earliest day first.
+ * Processing Nestiee orders only, grouped by 寄出日期, earliest day first.
+ * Saturday, Sunday, and Monday receipts share the Friday ship group.
  * Orders with no receipt date stay in `undated` and are not given a ship date.
  * Undated 燕窩回禮 / wedding Woo statuses are left out of this page. A dated row with
  * the same Woo status stays in its ship-day group.
@@ -195,7 +221,8 @@ export function wooShipDateFilterActive(filter: WooShipDateFilter | null | undef
 
 /**
  * Inclusive Hong Kong calendar-day range. Ship and receipt values are already
- * YYYY-MM-DD calendar days (寄出日期 is the receipt day minus one, display only).
+ * YYYY-MM-DD calendar days (寄出日期 is display-only: Friday before a Sat/Sun/Mon
+ * receipt, otherwise the receipt day minus one).
  * A single day is `from === to`, or one end left blank. Undated rows have no
  * day, so an active filter hides them. Stored dates are not changed.
  */

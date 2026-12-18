@@ -96,7 +96,7 @@ export default function WooShipPage() {
           <div>
             <h1 className="page-title">網上訂單出貨</h1>
             <p className="mt-1 text-sm text-gray-500">
-              只列出狀態是處理中的訂單。寄出日期是收貨日期減 1 日。每日 09:30、15:00、17:15（香港時間）自動從 WooCommerce 更新。
+              只列出狀態是處理中的訂單。星期六、日、一收貨，寄出日期是前一個星期五；星期二至五收貨，寄出日期是收貨日期減 1 日。每日 09:30、15:00、17:15（香港時間）自動從 WooCommerce 更新。
               {page ? ` 共 ${page.orderCount} 單。` : ''}
               {filtering ? ` 顯示 ${visibleCount} 單。` : ''}
             </p>

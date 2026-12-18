@@ -63,7 +63,7 @@ function side(partial: Partial<WeddingOrderSide> & Pick<WeddingOrderSide, 'order
 }
 
 describe('Woo ship date column', () => {
-  it('keeps the ops-updates offset at zero and uses minus one day only for this column', () => {
+  it('keeps the ops-updates offset at zero and subtracts one day for Tuesday–Friday receipts', () => {
     expect(OPS_TARGET_SHIP_OFFSET_DAYS).toBe(0);
     expect(WOO_SHIP_OFFSET_DAYS).toBe(1);
     expect(wooShipDateFromReceipt('2026-12-17')).toBe('2026-12-16');
@@ -71,6 +71,38 @@ describe('Woo ship date column', () => {
     expect(wooShipDateFromReceipt('2026-01-01')).toBe('2025-12-31');
     expect(wooShipDateFromReceipt('')).toBe('');
     expect(wooShipDateFromReceipt('not-a-date')).toBe('');
+  });
+
+  it('ships Saturday, Sunday, and Monday receipts on the Friday before', () => {
+    expect(wooShipDateFromReceipt('2026-12-19')).toBe('2026-12-18');
+    expect(wooShipDateFromReceipt('2026-12-20')).toBe('2026-12-18');
+    expect(wooShipDateFromReceipt('2026-12-21')).toBe('2026-12-18');
+    expect(wooShipDateFromReceipt('2026-03-02')).toBe('2026-02-27');
+    expect(wooShipDateFromReceipt('2026-01-04')).toBe('2026-01-02');
+  });
+
+  it('keeps Tuesday and Friday receipts on the previous calendar day', () => {
+    expect(wooShipDateFromReceipt('2026-12-22')).toBe('2026-12-21');
+    expect(wooShipDateFromReceipt('2026-12-18')).toBe('2026-12-17');
+  });
+
+  it('groups Saturday, Sunday, and Monday receipts into one Friday ship day', () => {
+    const board = buildWooShipDays([
+      wooOrder({ id: 1, orderNumber: '19', receiptDate: '2026-12-19' }),
+      wooOrder({ id: 2, orderNumber: '20', receiptDate: '2026-12-20' }),
+      wooOrder({ id: 3, orderNumber: '21', receiptDate: '2026-12-21' }),
+      wooOrder({ id: 4, orderNumber: '22', receiptDate: '2026-12-22' }),
+    ]);
+    expect(board.days.map((day) => day.date)).toEqual(['2026-12-18', '2026-12-21']);
+    expect(board.days[0].heading).toBe('12月18日（3單）');
+    expect(board.days[0].rows.map((row) => row.orderNumber)).toEqual(['19', '20', '21']);
+    expect(board.days[0].rows.map((row) => row.shipDate)).toEqual(['2026-12-18', '2026-12-18', '2026-12-18']);
+    expect(board.days[0].rows.map((row) => row.receiptDate)).toEqual(['2026-12-19', '2026-12-20', '2026-12-21']);
+    expect(board.days[1].rows[0]).toMatchObject({
+      orderNumber: '22',
+      shipDate: '2026-12-21',
+      receiptDate: '2026-12-22',
+    });
   });
 
   it('reads the stored receipt date without shifting a timezone', () => {

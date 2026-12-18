@@ -4,6 +4,8 @@ import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { formatMonthDay } from '@/lib/ops-updates';
 import {
+  formatWooShipMonthDay,
+  formatWooShipShownText,
   latestReceiptDateChangesByOrder,
   receiptDateChangeForRow,
   visibleWooChanges,
@@ -128,7 +130,7 @@ function ChangeGroups({ groups }: { groups: [string, ShipChange[]][] }) {
     <div className="space-y-3">
       {groups.map(([date, rows]) => (
         <div key={date || 'undated'}>
-          <p className="text-xs font-semibold text-gray-500">{date ? formatMonthDay(date) : '未有日期'}</p>
+          <p className="text-xs font-semibold text-gray-500">{date ? formatWooShipMonthDay(date) : '未有日期'}</p>
           <ul className="mt-1 space-y-1">
             {rows.map((row) => (
               <li key={row.id} className="text-sm text-gray-800">
@@ -139,7 +141,7 @@ function ChangeGroups({ groups }: { groups: [string, ShipChange[]][] }) {
                   {row.tag}
                 </span>
                 {orderLink(row.localUrl, `#${row.orderNumber || '—'} ${row.customerName || ''}`.trim())}
-                <span className="text-gray-700"> {row.headline}</span>
+                <span className="text-gray-700"> {formatWooShipShownText(row.headline)}</span>
               </li>
             ))}
           </ul>
@@ -165,12 +167,12 @@ function wooAdminLink(url: string, orderNumber: string) {
 }
 
 const WOO_SHIP_COLS = [
-  { label: '寄出日期', width: '11%' },
+  { label: '寄出日期', width: '15%' },
   { label: '收貨日期', width: '26%' },
   { label: '單號', width: '9%' },
   { label: '客人', width: '12%' },
   { label: '狀態', width: '9%' },
-  { label: '送貨地址', width: '25%' },
+  { label: '送貨地址', width: '21%' },
   { label: 'Woo後台', width: '8%', admin: true },
 ] as const;
 
@@ -359,24 +361,24 @@ function SectionRows({
             className={`border-t border-gray-100 ${mark ? 'bg-red-50' : ''}`}
           >
             <td className="whitespace-nowrap px-4 py-2 font-medium text-gray-900 sm:px-5">
-              {row.shipDate ? formatMonthDay(row.shipDate) : '—'}
+              {row.shipDate ? formatWooShipMonthDay(row.shipDate) : '—'}
             </td>
             <td className="px-3 py-2">
-              <div className="whitespace-nowrap">{row.receiptDate ? formatMonthDay(row.receiptDate) : '—'}</div>
+              <div className="whitespace-nowrap">{row.receiptDate ? formatWooShipMonthDay(row.receiptDate) : '—'}</div>
               {mark && (
                 <div
                   className="mt-1 flex max-w-full flex-wrap items-center gap-1 rounded bg-white px-1.5 py-0.5 text-xs"
-                  title={mark.eventDate ? `${mark.eventDate} 改收貨日期` : '改收貨日期'}
+                  title={mark.eventDate ? `${formatWooShipMonthDay(mark.eventDate)} 改收貨日期` : '改收貨日期'}
                 >
                   <span className="font-bold" style={{ color: '#c00' }}>
                     改收貨日期
                   </span>
                   <span className="text-gray-400 line-through">
-                    {mark.fromDate ? formatMonthDay(mark.fromDate) : '空白'}
+                    {mark.fromDate ? formatWooShipMonthDay(mark.fromDate) : '空白'}
                   </span>
                   <span aria-hidden>→</span>
                   <span className="font-bold" style={{ color: '#c00' }}>
-                    {mark.toDate ? formatMonthDay(mark.toDate) : '空白'}
+                    {mark.toDate ? formatWooShipMonthDay(mark.toDate) : '空白'}
                   </span>
                 </div>
               )}

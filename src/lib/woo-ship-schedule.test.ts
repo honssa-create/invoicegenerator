@@ -42,6 +42,8 @@ describe('woo-ship sync schedule', () => {
     const page = readFileSync(path.resolve(__dirname, '../app/woo-ship/page.tsx'), 'utf8');
     expect(page).toContain('WOO_SHIP_SYNC_API');
     expect(page).toContain('更新訂單狀態');
+    expect(page).toContain('星期六、日、一收貨，寄出日期是前一個星期五');
+    expect(page).toContain('星期二至五收貨，寄出日期是收貨日期減 1 日');
     expect(page).not.toContain('ops-updates/sync');
     expect(page).not.toContain('ClickUp');
   });

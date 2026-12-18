@@ -85,9 +85,9 @@ describe('WooShipTable receipt-date mark', () => {
     expect(html).toContain('改收貨日期');
     expect(html).toContain('color:#c00');
     expect(html).toContain('line-through');
-    expect(html).toContain('12月21日');
-    expect(html).toContain('12月18日');
-    expect(html).toContain('12月17日');
+    expect(html).toContain('12月21日 (一)');
+    expect(html).toContain('12月18日 (五)');
+    expect(html).toContain('12月17日 (四)');
     expect(html.match(/data-receipt-date-change="/g)).toHaveLength(1);
     expect(html).toContain('Other Guest');
     expect(html).not.toContain('改地址：舊 → 新');

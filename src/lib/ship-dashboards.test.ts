@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { OPS_TARGET_SHIP_OFFSET_DAYS } from './ops-updates';
+import { formatCalendarDayLabel, OPS_TARGET_SHIP_OFFSET_DAYS } from './ops-updates';
 import { sectionForApiPath, sectionForPagePath } from './permissions';
 import {
   WOO_CHANGE_PREVIEW_DAYS,
@@ -8,6 +8,9 @@ import {
   buildWooShipChangeDrafts,
   buildWooShipDays,
   filterWooShipBoard,
+  formatWooShipDayHeading,
+  formatWooShipMonthDay,
+  formatWooShipShownText,
   compareWeddingWithWoo,
   isWooProcessingStatus,
   latestReceiptDateChangesByOrder,
@@ -62,6 +65,25 @@ function side(partial: Partial<WeddingOrderSide> & Pick<WeddingOrderSide, 'order
   };
 }
 
+describe('Woo ship weekday labels', () => {
+  it('writes the Hong Kong weekday beside each displayed date', () => {
+    expect(formatWooShipMonthDay('2026-12-18')).toBe('12月18日 (五)');
+    expect(formatWooShipMonthDay('2026-12-19')).toBe('12月19日 (六)');
+    expect(formatWooShipMonthDay('2026-12-20')).toBe('12月20日 (日)');
+    expect(formatWooShipMonthDay('2026-12-21')).toBe('12月21日 (一)');
+    expect(formatWooShipMonthDay('2026-12-22')).toBe('12月22日 (二)');
+    expect(formatWooShipDayHeading('2026-12-18', 3)).toBe('12月18日 (五)（3單）');
+    expect(formatWooShipMonthDay('')).toBe('');
+    expect(formatWooShipMonthDay('not-a-date')).toBe('');
+    expect(formatWooShipShownText('改收貨日期：2026-12-21 → 2026-12-18')).toBe(
+      '改收貨日期：12月21日 (一) → 12月18日 (五)',
+    );
+    expect(formatWooShipShownText('改期 2026-12-20 → 2026-12-18')).toBe('改期 12月20日 (日) → 12月18日 (五)');
+    expect(formatWooShipShownText('改地址：九龍')).toBe('改地址：九龍');
+    expect(formatCalendarDayLabel('2026-12-18', 3)).toBe('12月18日（3單）');
+  });
+});
+
 describe('Woo ship date column', () => {
   it('keeps the ops-updates offset at zero and subtracts one day for Tuesday–Friday receipts', () => {
     expect(OPS_TARGET_SHIP_OFFSET_DAYS).toBe(0);
@@ -94,7 +116,7 @@ describe('Woo ship date column', () => {
       wooOrder({ id: 4, orderNumber: '22', receiptDate: '2026-12-22' }),
     ]);
     expect(board.days.map((day) => day.date)).toEqual(['2026-12-18', '2026-12-21']);
-    expect(board.days[0].heading).toBe('12月18日（3單）');
+    expect(board.days[0].heading).toBe('12月18日 (五)（3單）');
     expect(board.days[0].rows.map((row) => row.orderNumber)).toEqual(['19', '20', '21']);
     expect(board.days[0].rows.map((row) => row.shipDate)).toEqual(['2026-12-18', '2026-12-18', '2026-12-18']);
     expect(board.days[0].rows.map((row) => row.receiptDate)).toEqual(['2026-12-19', '2026-12-20', '2026-12-21']);
@@ -135,7 +157,7 @@ describe('Woo processing filter', () => {
       receiptDate: '2026-12-16',
       statusLabel: '處理中',
     });
-    expect(board.days[1].heading).toBe('12月16日（2單）');
+    expect(board.days[1].heading).toBe('12月16日 (三)（2單）');
     expect(board.days[1].rows.map((row) => row.orderNumber)).toEqual(['100', '200']);
     expect(board.undated.map((row) => row.orderNumber)).toEqual(['300']);
     expect(board.undated[0].shipDate).toBe('');
@@ -191,7 +213,7 @@ describe('Woo ship date filter', () => {
     });
     expect(oneDay.days.map((day) => day.date)).toEqual(['2026-11-30']);
     expect(oneDay.days[0].rows.map((row) => row.orderNumber)).toEqual(['1']);
-    expect(oneDay.days[0].heading).toBe('11月30日（1單）');
+    expect(oneDay.days[0].heading).toBe('11月30日 (一)（1單）');
     expect(oneDay.undated).toEqual([]);
 
     const range = filterWooShipBoard(days.days, days.undated, {

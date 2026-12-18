@@ -8,7 +8,7 @@ const ADMIN = 'https://nestiee.com.hk/wp-admin/admin.php?page=wc-orders&action=e
 
 const day: WooShipDay = {
   date: '2026-12-16',
-  heading: '12月16日（1單）',
+  heading: '12月16日 (三)（1單）',
   rows: [
     {
       orderId: 9,
@@ -61,7 +61,7 @@ describe('WooShipTable columns', () => {
   it('uses one table so a one-order day shares column positions with a larger day', () => {
     const single: WooShipDay = {
       date: '2026-12-21',
-      heading: '12月21日（1單）',
+      heading: '12月21日 (一)（1單）',
       rows: [
         {
           ...day.rows[0],
@@ -95,8 +95,12 @@ describe('WooShipTable columns', () => {
     expect(html.match(/<col /g)?.length).toBe(7);
     expect(html).toContain('data-woo-ship-table="aligned"');
     expect(html).toContain('table-fixed');
-    expect(html).toContain('12月16日（1單）');
-    expect(html).toContain('12月21日（1單）');
+    expect(html).toContain('12月16日 (三)（1單）');
+    expect(html).toContain('12月21日 (一)（1單）');
+    expect(html).toContain('12月16日 (三)');
+    expect(html).toContain('12月17日 (四)');
+    expect(html).toContain('12月21日 (一)');
+    expect(html).toContain('12月22日 (二)');
     expect(html).toContain('未有收貨日期（1單）');
     expect(html).toContain('data-ship-section="2026-12-16"');
     expect(html).toContain('data-ship-section="2026-12-21"');

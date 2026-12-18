@@ -21,7 +21,7 @@ import {
   isWeddingGiftOrderType,
   WEDDING_GIFT_ORDER_TYPE,
 } from './orders';
-import { formatCalendarDayLabel, normalizeIsoDate, resolveTargetShipDate } from './ops-updates';
+import { formatCalendarDayLabel, formatMonthDay, normalizeIsoDate, resolveTargetShipDate } from './ops-updates';
 import { addCalendarDays } from './wedding-gift-confirmation';
 
 /**
@@ -32,6 +32,9 @@ export const WOO_SHIP_OFFSET_DAYS = 1;
 
 /** JS weekday: 0 Sunday, 1 Monday, 6 Saturday. Those receipts ship on Friday. */
 const WOO_FRIDAY_SHIP_WEEKDAYS = new Set([0, 1, 6]);
+
+/** One Hong Kong weekday character. Index matches Date.getUTCDay(). */
+const WOO_SHIP_WEEKDAY = ['日', '一', '二', '三', '四', '五', '六'] as const;
 
 /** Nestiee status Vanessa calls 處理中. */
 export const WOO_PROCESSING_STATUS = 'processing';
@@ -90,6 +93,29 @@ export function wooShipDateFromReceipt(receiptDate: string | null | undefined): 
     return addCalendarDays(day, -daysBackToFriday);
   }
   return addCalendarDays(day, -WOO_SHIP_OFFSET_DAYS);
+}
+
+/**
+ * `/woo-ship` display: `12月18日 (五)`.
+ * Space, then half-width parentheses, then one weekday character.
+ * The YYYY-MM-DD is already the Hong Kong calendar day.
+ */
+export function formatWooShipMonthDay(isoDate: string | null | undefined): string {
+  const day = normalizeIsoDate(isoDate);
+  if (!day) return '';
+  const weekday = WOO_SHIP_WEEKDAY[calendarWeekday(day)] || '';
+  const label = formatMonthDay(day);
+  return weekday ? `${label} (${weekday})` : label;
+}
+
+/** Group heading on `/woo-ship`: `12月18日 (五)（3單）`. */
+export function formatWooShipDayHeading(iso: string, count: number): string {
+  return `${formatWooShipMonthDay(iso)}（${count}單）`;
+}
+
+/** Replace YYYY-MM-DD dates in text shown on `/woo-ship`. Stored headlines stay unchanged. */
+export function formatWooShipShownText(text: string): string {
+  return String(text || '').replace(/\d{4}-\d{2}-\d{2}/g, (iso) => formatWooShipMonthDay(iso) || iso);
 }
 
 export function comparableOrderNumber(value: string | null | undefined): string {
@@ -198,7 +224,7 @@ export function buildWooShipDays(orders: WooShipOrderInput[]): { days: WooShipDa
     .sort((a, b) => (a[0] < b[0] ? -1 : 1))
     .map(([date, rows]) => ({
       date,
-      heading: formatCalendarDayLabel(date, rows.length),
+      heading: formatWooShipDayHeading(date, rows.length),
       rows: rows.sort((a, b) => compareOrderNumbers(a.orderNumber, b.orderNumber)),
     }));
   undated.sort((a, b) => compareOrderNumbers(a.orderNumber, b.orderNumber));
@@ -248,7 +274,7 @@ export function filterWooShipBoard(
     .filter((day) => day.rows.length > 0)
     .map((day) => ({
       ...day,
-      heading: formatCalendarDayLabel(day.date, day.rows.length),
+      heading: formatWooShipDayHeading(day.date, day.rows.length),
     }));
   return { days: nextDays, undated: [] };
 }

@@ -161,8 +161,9 @@ describe('parseNestieeReceiptDateFromDeliveryOptions', () => {
         ],
       },
     ]);
+    // 2026-08-14 is Friday: weekend rule → following Tuesday, not Friday+2.
     expect(parseNestieeReceiptDateFromDeliveryOptions(lines, '2026-08-14T09:40:02')).toBe(
-      '2026-08-16'
+      '2026-08-18'
     );
     expect(parseNestieeReceiptDateFromDeliveryOptions(lines, '2026-08-30')).toBe('2026-09-01');
   });
@@ -235,7 +236,7 @@ describe('parseNestieeReceiptDateFromDeliveryOptions', () => {
           { key: '_wc_other/nestiee/delivery_date', value: '按最快寄出 (1-2個工作天)' },
         ],
       })
-    ).toBe('2026-08-16');
+    ).toBe('2026-08-18');
   });
 
   it('prefers nestiee/delivery_date meta over EPO options', () => {
@@ -353,6 +354,192 @@ describe('parseNestieeReceiptDateFromDeliveryOptions', () => {
       },
     ]);
     expect(parseNestieeReceiptDateFromDeliveryOptions(lines, '2026-08-14')).toBe('2026-09-01');
+  });
+
+  it('sets admin DELIVERY OPTION fastest shipping from the Hong Kong created day', () => {
+    expect(
+      parseNestieeReceiptDateFromDeliveryOptions([], '2026-12-19T11:00:00', {
+        created_via: 'admin',
+        date_created: '2026-12-19T11:00:00',
+        meta_data: [
+          {
+            key: '_wc_other/nestiee/delivery_date',
+            display_key: 'Delivery Option',
+            value: '按最快寄出 1-2 個工作天',
+          },
+          { key: '送貨日期', display_key: '送貨日期', value: '' },
+          { key: '送貨時間', display_key: '送貨時間', value: '' },
+        ],
+      })
+    ).toBe('2026-12-22');
+
+    expect(
+      parseNestieeReceiptDateFromDeliveryOptions([], '2026-12-19', {
+        created_via: 'admin',
+        date_created: '2026-12-19T11:00:00',
+        meta_data: [
+          {
+            key: 'delivery_option',
+            display_key: 'DELIVERY OPTION',
+            value: '按最快寄出 1-2 個工作天',
+          },
+        ],
+      })
+    ).toBe('2026-12-22');
+
+    const adminLines = parseNestieeLinesFromWoo([
+      {
+        name: '禮盒',
+        quantity: 1,
+        price: 100,
+        total: '100',
+        meta_data: [
+          {
+            key: 'Delivery Option',
+            display_key: 'DELIVERY OPTION',
+            value: '按最快寄出 1-2 個工作天',
+          },
+        ],
+      },
+    ]);
+    expect(parseNestieeReceiptDateFromDeliveryOptions(adminLines, '2026-12-19')).toBe('2026-12-22');
+  });
+
+  it('maps Friday Saturday and Sunday fastest shipping to the following Tuesday', () => {
+    const asap = {
+      date_created: '',
+      meta_data: [
+        {
+          key: '_wc_other/nestiee/delivery_date',
+          display_key: 'DELIVERY OPTION',
+          value: '按最快寄出 1-2 個工作天',
+        },
+      ],
+    };
+    expect(
+      parseNestieeReceiptDateFromDeliveryOptions([], '2026-12-18T10:00:00', {
+        ...asap,
+        date_created: '2026-12-18T10:00:00',
+      })
+    ).toBe('2026-12-22');
+    expect(
+      parseNestieeReceiptDateFromDeliveryOptions([], '2026-12-19T10:00:00', {
+        ...asap,
+        date_created: '2026-12-19T10:00:00',
+      })
+    ).toBe('2026-12-22');
+    expect(
+      parseNestieeReceiptDateFromDeliveryOptions([], '2026-12-20T10:00:00', {
+        ...asap,
+        date_created: '2026-12-20T10:00:00',
+      })
+    ).toBe('2026-12-22');
+  });
+
+  it('keeps weekday fastest shipping at created + 2 calendar days', () => {
+    const asap = {
+      meta_data: [
+        {
+          key: '_wc_other/nestiee/delivery_date',
+          value: '按最快寄出 1-2 個工作天',
+        },
+      ],
+    };
+    expect(
+      parseNestieeReceiptDateFromDeliveryOptions([], '2026-12-21T10:00:00', {
+        ...asap,
+        date_created: '2026-12-21T10:00:00',
+      })
+    ).toBe('2026-12-23');
+    expect(
+      parseNestieeReceiptDateFromDeliveryOptions([], '2026-12-17T10:00:00', {
+        ...asap,
+        date_created: '2026-12-17T10:00:00',
+      })
+    ).toBe('2026-12-19');
+  });
+
+  it('keeps a real scheduled date over admin fastest shipping', () => {
+    expect(
+      parseNestieeReceiptDateFromDeliveryOptions([], '2026-12-19T11:00:00', {
+        created_via: 'admin',
+        date_created: '2026-12-19T11:00:00',
+        meta_data: [
+          {
+            key: '_wc_other/nestiee/delivery_date',
+            display_key: 'DELIVERY OPTION',
+            value: '按最快寄出 1-2 個工作天',
+          },
+          { key: '送貨日期', display_key: '送貨日期', value: '2026-12-24' },
+        ],
+      })
+    ).toBe('2026-12-24');
+
+    const booked = parseNestieeLinesFromWoo([
+      {
+        name: '禮盒',
+        quantity: 1,
+        price: 100,
+        total: '100',
+        meta_data: [
+          {
+            key: '_tmcartepo_data',
+            value: [
+              { name: '<b>📦送貨安排</b>', value: '📅 預約指定日子', price: 0 },
+              { name: '<b>📦預約送達日期</b>', value: '26/12/2026', price: 0 },
+            ],
+          },
+        ],
+      },
+    ]);
+    expect(
+      parseNestieeReceiptDateFromDeliveryOptions(booked, '2026-12-19', {
+        date_created: '2026-12-19',
+        meta_data: [
+          {
+            key: '_wc_other/nestiee/delivery_date',
+            value: '按最快寄出 1-2 個工作天',
+          },
+        ],
+      })
+    ).toBe('2026-12-26');
+  });
+
+  it('keeps normal checkout fastest shipping at created + 2', () => {
+    const lines = parseNestieeLinesFromWoo([
+      {
+        name: '禮盒',
+        quantity: 1,
+        price: 100,
+        total: '100',
+        meta_data: [
+          {
+            key: '_tmcartepo_data',
+            value: [
+              {
+                name: '<b>📦送貨安排</b>',
+                value: '⚡按最快日子寄出 (1-2個工作天寄出)',
+                price: 0,
+              },
+            ],
+          },
+        ],
+      },
+    ]);
+    expect(parseNestieeReceiptDateFromDeliveryOptions(lines, '2026-12-21T09:40:02')).toBe(
+      '2026-12-23'
+    );
+    expect(
+      parseNestieeReceiptDateFromDeliveryOptions(lines, '2026-12-21T09:40:02', {
+        date_created: '2026-12-21T09:40:02',
+        meta_data: [
+          {
+            key: '_wc_other/nestiee/delivery_date',
+            value: '按最快寄出 (1-2個工作天)',
+          },
+        ],
+      })
+    ).toBe('2026-12-23');
   });
 });
 

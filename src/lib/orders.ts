@@ -1868,11 +1868,42 @@ export function isNestieeScheduledDeliveryDateOption(
 }
 
 function nestieeOrderCreatedIso(orderCreatedAt: string | null | undefined): string {
-  return (
-    normalizeOrderDueDate(String(orderCreatedAt || '').slice(0, 10)) ||
-    normalizeOrderDueDate(String(orderCreatedAt || '')) ||
-    ''
-  );
+  const raw = String(orderCreatedAt || '').trim();
+  if (!raw) return '';
+  // Woo date_created is the store wall clock (Hong Kong). Keep that calendar day.
+  // Convert only when the timestamp carries an explicit zone.
+  if (/Z$|[+-]\d{2}:?\d{2}$/.test(raw)) {
+    const parsed = Date.parse(raw);
+    if (!Number.isNaN(parsed)) {
+      return new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Hong_Kong',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(new Date(parsed));
+    }
+  }
+  return normalizeOrderDueDate(raw.slice(0, 10)) || normalizeOrderDueDate(raw) || '';
+}
+
+function nestieeCalendarWeekday(isoDate: string): number {
+  const [year, month, day] = isoDate.split('-').map(Number);
+  return new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+}
+
+/**
+ * Fastest-shipping 收貨日期.
+ * Friday, Saturday, and Sunday orders (Hong Kong day) receive the following Tuesday.
+ * Other days keep created + 2 calendar days.
+ */
+export function nestieeAsapReceiptDate(createdIso: string): string {
+  const created = normalizeOrderDueDate(createdIso) || '';
+  if (!created) return '';
+  const weekday = nestieeCalendarWeekday(created);
+  if (weekday === 5) return addCalendarDays(created, 4);
+  if (weekday === 6) return addCalendarDays(created, 3);
+  if (weekday === 0) return addCalendarDays(created, 2);
+  return addCalendarDays(created, 2);
 }
 
 function isNestieeAsapDeliveryText(raw: string): boolean {
@@ -2077,7 +2108,8 @@ function nestieeLinesHaveFastestShip(lines: NestieeLineItem[] | null | undefined
  * Nestiee → 客人收貨日期 (priority):
  * 1. A real calendar date from nestiee/delivery_date, Delivery Option, 送貨日期,
  *    or EPO 預約送達日期
- * 2. Fastest shipping (Delivery Option or EPO 按最快寄出) → created+2 calendar days
+ * 2. Fastest shipping (Delivery Option or EPO 按最快寄出):
+ *    Friday/Saturday/Sunday created → following Tuesday; otherwise created+2
  */
 export function parseNestieeReceiptDateFromDeliveryOptions(
   lines: NestieeLineItem[] | null | undefined,
@@ -2097,7 +2129,7 @@ export function parseNestieeReceiptDateFromDeliveryOptions(
   if (fromLinesDate) return fromLinesDate;
 
   if ((fromMeta.asap || nestieeLinesHaveFastestShip(lines)) && created) {
-    return addCalendarDays(created, 2);
+    return nestieeAsapReceiptDate(created);
   }
 
   return '';
@@ -2115,7 +2147,7 @@ export function existingOrderReceiptDate(fields: Record<string, unknown> | null 
 
 /**
  * Hub ingest / re-sync: Woo delivery date wins whenever it parses.
- * Covers Woo-admin edits after checkout, local 客人收貨日期 edits, and ASAP (created+2).
+ * Covers Woo-admin edits after checkout, local 客人收貨日期 edits, and ASAP receipt dates.
  * Keep the local date only when Woo has nothing parseable.
  */
 export function resolveNestieeReceiptDateOnIngest(

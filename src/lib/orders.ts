@@ -1882,7 +1882,28 @@ function isNestieeAsapDeliveryText(raw: string): boolean {
 const NESTIEE_DELIVERY_DATE_META_KEYS = new Set([
   '_wc_other/nestiee/delivery_date',
   'nestiee/delivery_date',
+  '_wc_billing/nestiee/delivery_date',
+  '_wc_shipping/nestiee/delivery_date',
 ]);
+
+/**
+ * Nestiee checkout field `nestiee/delivery_date` is labelled Delivery Option.
+ * Contact fields are stored as `_wc_other/nestiee/delivery_date`. Admin screens
+ * show the same field as DELIVERY OPTION.
+ */
+export function isNestieeDeliveryOptionMetaField(key: string, displayKey = ''): boolean {
+  const k = String(key || '').trim();
+  const d = stripHtml(String(displayKey || ''));
+  if (!k && !d) return false;
+  if (NESTIEE_DELIVERY_DATE_META_KEYS.has(k)) return true;
+  return /delivery\s*option/i.test(`${k} ${d}`);
+}
+
+/** True when a line option is the admin/checkout Delivery Option control. */
+export function isNestieeDeliveryOptionLine(opt: Pick<NestieeLineOption, 'label' | 'value'>): boolean {
+  const label = stripHtml(String(opt.label || ''));
+  return /delivery\s*option/i.test(label);
+}
 
 /** True for Woo meta that looks like a delivery/receipt date (admin custom fields included). */
 export function isNestieeDeliveryDateMetaField(key: string, displayKey = ''): boolean {
@@ -1890,6 +1911,7 @@ export function isNestieeDeliveryDateMetaField(key: string, displayKey = ''): bo
   const d = stripHtml(String(displayKey || ''));
   if (!k && !d) return false;
   if (NESTIEE_DELIVERY_DATE_META_KEYS.has(k)) return true;
+  if (isNestieeDeliveryOptionMetaField(k, d)) return true;
   const hay = `${k} ${d}`.toLowerCase();
   if (/(?:^|_)(?:date_paid|date_completed|date_created|date_modified|paid_date)(?:$|_)/.test(hay)) {
     return false;
@@ -1932,11 +1954,43 @@ function parseNestieeDeliveryDateMetaValue(raw: unknown): string {
   return normalizeOrderDueDate(value) || '';
 }
 
+function nestieeMetaReadText(m: WooMetaDatum): string {
+  const display = nestieeMetaScalarText(m.display_value);
+  if (display) return display;
+  return nestieeMetaScalarText(m.value);
+}
+
+function collectAdditionalCheckoutFieldMeta(payload: Record<string, unknown>): WooMetaDatum[] {
+  const raw = payload.additional_checkout_fields;
+  if (!raw || typeof raw !== 'object') return [];
+  const groups = raw as Record<string, unknown>;
+  const out: WooMetaDatum[] = [];
+  for (const group of ['contact', 'order', 'billing', 'shipping']) {
+    const rows = groups[group];
+    if (!Array.isArray(rows)) continue;
+    for (const row of rows) {
+      if (!row || typeof row !== 'object') continue;
+      const field = row as Record<string, unknown>;
+      const id = String(field.id || '').trim();
+      const label = String(field.label || '').trim();
+      if (!id && !label) continue;
+      out.push({
+        key: id || label,
+        display_key: label || id,
+        value: field.raw_value ?? field.value,
+        display_value: field.value ?? field.raw_value,
+      });
+    }
+  }
+  return out;
+}
+
 function collectNestieeWooMeta(payload: Record<string, unknown>): WooMetaDatum[] {
   const out: WooMetaDatum[] = [];
   if (Array.isArray(payload.meta_data)) {
     out.push(...(payload.meta_data as WooMetaDatum[]));
   }
+  out.push(...collectAdditionalCheckoutFieldMeta(payload));
   const lines = Array.isArray(payload.line_items) ? payload.line_items : [];
   for (const line of lines) {
     if (!line || typeof line !== 'object') continue;
@@ -1946,40 +2000,84 @@ function collectNestieeWooMeta(payload: Record<string, unknown>): WooMetaDatum[]
   return out;
 }
 
-/** Nestiee checkout / admin custom field: order (or line) meta delivery date. */
-export function parseNestieeDeliveryDateMeta(
-  payload: Record<string, unknown> | null | undefined
-): string {
-  if (!payload) return '';
+function scanNestieeDeliveryMeta(payload: Record<string, unknown> | null | undefined): {
+  date: string;
+  asap: boolean;
+} {
+  if (!payload) return { date: '', asap: false };
   const meta = collectNestieeWooMeta(payload);
+  let date = '';
+  let asap = false;
 
-  const read = (m: WooMetaDatum): string =>
-    parseNestieeDeliveryDateMetaValue(m.display_value ?? m.value);
+  const consider = (m: WooMetaDatum, allowOption: boolean) => {
+    const key = String(m?.key || '').trim();
+    if (key === '_tmcartepo_data') return;
+    const displayKey = String(m?.display_key || '');
+    const isDateField = isNestieeDeliveryDateMetaField(key, displayKey);
+    const isOptionField = allowOption && isNestieeDeliveryOptionMetaField(key, displayKey);
+    if (!isDateField && !isOptionField) return;
+    const parsed = parseNestieeDeliveryDateMetaValue(nestieeMetaReadText(m));
+    if (!parsed) return;
+    if (parsed === '__ASAP__') {
+      asap = true;
+      return;
+    }
+    if (!date) date = parsed;
+  };
 
   for (const m of meta) {
     const key = String(m?.key || '').trim();
     if (!NESTIEE_DELIVERY_DATE_META_KEYS.has(key)) continue;
-    const parsed = read(m);
-    if (parsed) return parsed;
+    consider(m, true);
   }
+  for (const m of meta) consider(m, true);
+  return { date, asap };
+}
 
-  for (const m of meta) {
-    const key = String(m?.key || '').trim();
-    if (key === '_tmcartepo_data') continue;
-    const displayKey = String(m?.display_key || '');
-    if (!isNestieeDeliveryDateMetaField(key, displayKey)) continue;
-    const parsed = read(m);
-    if (parsed) return parsed;
+/** Nestiee checkout / admin custom field: order (or line) meta delivery date. */
+export function parseNestieeDeliveryDateMeta(
+  payload: Record<string, unknown> | null | undefined
+): string {
+  const scanned = scanNestieeDeliveryMeta(payload);
+  if (scanned.date) return scanned.date;
+  if (scanned.asap) return '__ASAP__';
+  return '';
+}
+
+function nestieeScheduledDateFromLines(lines: NestieeLineItem[] | null | undefined): string {
+  if (!Array.isArray(lines) || !lines.length) return '';
+  for (const line of lines) {
+    const opts = line.options || [];
+    const booked = opts.some(
+      (opt) => isNestieeScheduledShipOption(opt) || isNestieeDeliveryOptionLine(opt)
+    );
+    if (!booked && !opts.some((opt) => isNestieeScheduledDeliveryDateOption(opt))) continue;
+    for (const opt of opts) {
+      if (isNestieeScheduledDeliveryDateOption(opt) || isNestieeDeliveryOptionLine(opt)) {
+        const iso = normalizeOrderDueDate(opt.value);
+        if (iso) return iso;
+      }
+    }
   }
   return '';
 }
 
+function nestieeLinesHaveFastestShip(lines: NestieeLineItem[] | null | undefined): boolean {
+  if (!Array.isArray(lines) || !lines.length) return false;
+  return lines.some((line) =>
+    (line.options || []).some(
+      (opt) =>
+        isNestieeFastestShipOption(opt) ||
+        (isNestieeDeliveryOptionLine(opt) && isNestieeAsapDeliveryText(opt.value))
+    )
+  );
+}
+
 /**
  * Nestiee → 客人收貨日期 (priority):
- * 1. Order meta nestiee/delivery_date (ISO / English date, or ASAP text → created+2)
- * 2. Other Woo delivery-date custom fields (admin-created orders often skip checkout EPO)
- * 3. EPO 預約指定日子 + companion 預約送達日期 (or the same options on visible line meta)
- * 4. EPO 按最快寄出… → created+2
+ * 1. A real calendar date from nestiee/delivery_date, Delivery Option, 送貨日期,
+ *    or EPO 預約送達日期
+ * 2. Fastest shipping (Delivery Option or EPO 按最快寄出) → created+2 calendar days
  */
 export function parseNestieeReceiptDateFromDeliveryOptions(
   lines: NestieeLineItem[] | null | undefined,
@@ -1992,27 +2090,14 @@ export function parseNestieeReceiptDateFromDeliveryOptions(
       typeof payload?.date_created === 'string' ? payload.date_created : ''
     );
 
-  const fromMeta = parseNestieeDeliveryDateMeta(payload);
-  if (fromMeta === '__ASAP__') {
-    return created ? addCalendarDays(created, 2) : '';
-  }
-  if (fromMeta) return fromMeta;
+  const fromMeta = scanNestieeDeliveryMeta(payload);
+  if (fromMeta.date) return fromMeta.date;
 
-  if (Array.isArray(lines) && lines.length) {
-    for (const line of lines) {
-      const opts = line.options || [];
-      if (!opts.some((opt) => isNestieeScheduledShipOption(opt))) continue;
-      for (const opt of opts) {
-        if (!isNestieeScheduledDeliveryDateOption(opt)) continue;
-        const iso = normalizeOrderDueDate(opt.value);
-        if (iso) return iso;
-      }
-    }
+  const fromLinesDate = nestieeScheduledDateFromLines(lines);
+  if (fromLinesDate) return fromLinesDate;
 
-    const hasFastest = lines.some((line) =>
-      (line.options || []).some((opt) => isNestieeFastestShipOption(opt))
-    );
-    if (hasFastest && created) return addCalendarDays(created, 2);
+  if ((fromMeta.asap || nestieeLinesHaveFastestShip(lines)) && created) {
+    return addCalendarDays(created, 2);
   }
 
   return '';

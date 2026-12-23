@@ -1131,7 +1131,7 @@ function KitchenPageContent() {
 
       {toast && (
         <div
-          className={`mb-4 rounded-lg px-4 py-3 text-sm ${
+          className={`fixed top-4 right-4 z-[70] max-w-sm rounded-lg px-4 py-3 text-sm shadow-lg ${
             toast.kind === 'error' ? 'bg-red-50 text-red-700' : 'bg-green-50 text-green-700'
           }`}
         >

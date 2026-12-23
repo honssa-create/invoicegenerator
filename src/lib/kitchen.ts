@@ -116,6 +116,7 @@ export const KITCHEN_ACTIONS = [
   'allocate_gift_box',
   'make_return_gift',
   'restock_raw',
+  'take_spare',
   'adjust_stock',
   'complete_stew',
   'print_prep_sheet',
@@ -128,11 +129,34 @@ export const KITCHEN_ACTION_LABELS: Record<KitchenAction, string> = {
   allocate_gift_box: '分配禮盒',
   make_return_gift: '包裝回禮',
   restock_raw: '補充原料',
+  take_spare: '備品數量',
   adjust_stock: '庫存調整',
   complete_stew: '完成燉製',
   print_prep_sheet: '列印材料單',
   void: 'Void',
 };
+
+/** End-of-shift spare bottles taken from 成品樽 stock. Quantity is bottles removed. */
+export function parseSpareTakenLines(
+  raw: unknown,
+  allowedSkus: Iterable<string>,
+): { error?: string; lines: { sku: string; qty: number }[] } {
+  const allowed = new Set(Array.from(allowedSkus, (sku) => String(sku || '').trim()).filter(Boolean));
+  if (!Array.isArray(raw)) return { error: '請輸入備品數量', lines: [] };
+  const merged = new Map<string, number>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const sku = String((item as { sku?: unknown }).sku || '').trim();
+    const qty = Math.floor(Number((item as { qty?: unknown }).qty));
+    if (!sku || !Number.isFinite(qty) || qty === 0) continue;
+    if (qty < 0) return { error: '備品數量不可為負', lines: [] };
+    if (!allowed.has(sku)) return { error: `未知成品樽：${sku}`, lines: [] };
+    merged.set(sku, (merged.get(sku) || 0) + qty);
+  }
+  const lines = Array.from(merged.entries()).map(([sku, qty]) => ({ sku, qty }));
+  if (lines.length === 0) return { error: '請至少輸入一項備品數量', lines: [] };
+  return { lines };
+}
 
 export interface GiftBoxRow {
   boxType: string;

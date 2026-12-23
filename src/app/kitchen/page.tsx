@@ -54,7 +54,7 @@ import {
   type NestieeDateFilterType,
 } from '@/lib/nestiee-order-demand';
 
-type Modal = 'gift' | 'return' | 'restock' | null;
+type Modal = 'gift' | 'return' | 'restock' | 'spare' | null;
 
 type AdjustStockMode = 'set' | 'add';
 
@@ -244,6 +244,8 @@ function KitchenPageContent() {
 
   // 補充原料
   const [rawInputs, setRawInputs] = useState<Record<string, string>>({});
+  // 備品數量 — bottles taken from 成品樽 at end of shift
+  const [spareInputs, setSpareInputs] = useState<Record<string, string>>({});
   const [historyActionFilter, setHistoryActionFilter] = useState<KitchenAction | ''>('');
   const [orderGiftBoxFilter, setOrderGiftBoxFilter] = useState('');
 
@@ -719,6 +721,12 @@ function KitchenPageContent() {
     setModal('restock');
   };
 
+  const openSpare = async () => {
+    await ensureInventory();
+    setSpareInputs({});
+    setModal('spare');
+  };
+
   const clearOrderTicks = (orderId: number) => {
     setTempTicks((prev) => {
       const next = { ...prev };
@@ -943,6 +951,30 @@ function KitchenPageContent() {
       applyKitchenState(data.state);
       setModal(null);
       flash(bi('Stock updated', '庫存已更新'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submitSpare = async () => {
+    const lines = Object.entries(spareInputs)
+      .map(([sku, v]) => ({ sku, qty: Math.floor(Number(v)) }))
+      .filter((d) => Number.isFinite(d.qty) && d.qty !== 0);
+    setBusy(true);
+    try {
+      const res = await fetch('/api/kitchen/spare', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ lines }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        flash(data.error || 'Failed', 'error');
+        return;
+      }
+      applyKitchenState(data.state);
+      setModal(null);
+      flash(bi('Spare quantity recorded', '備品數量已入帳'));
     } finally {
       setBusy(false);
     }
@@ -1558,6 +1590,14 @@ function KitchenPageContent() {
         >
           補充原料
         </TapButton>
+        <TapButton
+          onTap={() => {
+            void openSpare();
+          }}
+          className="min-h-[44px] px-4 py-3 rounded-xl bg-green-600 text-white text-sm font-medium hover:bg-green-700"
+        >
+          備品數量
+        </TapButton>
       </div>
 
       {/* Orders + History — collapsed by default; each lazy-loads on first expand */}
@@ -2125,6 +2165,51 @@ function KitchenPageContent() {
                     type="button"
                     disabled={!returnOk || busy}
                     onClick={submitReturn}
+                    className="px-4 py-2 rounded-lg bg-brand-600 text-white disabled:opacity-40"
+                  >
+                    {BTN.confirm}
+                  </button>
+                </div>
+              </>
+            )}
+
+            {modal === 'spare' && (
+              <>
+                <h3 className="text-lg font-semibold mb-2">備品數量</h3>
+                <p className="text-sm text-gray-500 mb-4">
+                  收工前輸入拎走的備品樽數，會從成品樽庫存扣除。包裝禮盒數量請用「包裝禮盒」。
+                </p>
+                <div className="space-y-2 mb-4">
+                  {(state?.finished ?? []).map((f) => (
+                    <div key={f.sku} className="flex items-center gap-3">
+                      <label className="flex-1 min-w-0 text-sm text-gray-700">
+                        {f.label}
+                        <span className="text-gray-400 text-xs ml-2 tabular-nums">
+                          庫存 {f.quantity}
+                        </span>
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step={1}
+                        value={spareInputs[f.sku] ?? ''}
+                        onChange={(e) =>
+                          setSpareInputs((prev) => ({ ...prev, [f.sku]: e.target.value }))
+                        }
+                        placeholder="0"
+                        className="w-24 border border-gray-200 rounded-lg px-3 py-2 text-sm text-right tabular-nums"
+                      />
+                    </div>
+                  ))}
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button type="button" className="px-4 py-2 rounded-lg border" onClick={() => setModal(null)}>
+                    {BTN.cancel}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={submitSpare}
                     className="px-4 py-2 rounded-lg bg-brand-600 text-white disabled:opacity-40"
                   >
                     {BTN.confirm}

@@ -2,6 +2,7 @@ import db from './db';
 import {
   RAW_MATERIAL_ALIASES,
   KITCHEN_ACTION_LABELS,
+  parseSpareTakenLines,
   roundRawQty,
   formatRawQty,
   kitchenStockQty,
@@ -1676,6 +1677,63 @@ export async function restockRaw(
   });
 
   return { state: await getKitchenMutationState(ownerId, { catalogBundle: bundle }) };
+}
+
+/**
+ * End-of-shift 備品數量: deduct spare bottles Winnie took from 成品樽 stock.
+ * Does not pack gift boxes and does not change gift-box counts.
+ */
+export async function recordSpareTaken(
+  ownerId: number,
+  actorId: number,
+  input: { lines?: unknown },
+  opts?: { isAdmin?: boolean },
+): Promise<{ error?: string; state?: KitchenState }> {
+  const bundle = await loadKitchenCatalog(ownerId);
+  const { catalog } = bundle;
+  await ensureSeed(ownerId, catalog);
+  const parsed = parseSpareTakenLines(input.lines, finishedSkusFromCatalog(catalog));
+  if (parsed.error) return { error: parsed.error };
+
+  const stock = await loadStockMaps(ownerId, catalog);
+  const finishedDeltas: MovementDeltas['finishedDeltas'] = [];
+  const summaryParts: string[] = [];
+  for (const line of parsed.lines) {
+    const have = stock.finished[line.sku] || 0;
+    if (have < line.qty) {
+      return {
+        error: `成品不足：${skuLabel(line.sku, catalog)}（需要 ${line.qty}，現有 ${have}）`,
+      };
+    }
+    finishedDeltas.push({ sku: line.sku, delta: -line.qty });
+    summaryParts.push(`−${line.qty} ${skuLabel(line.sku, catalog)}`);
+    stock.finished[line.sku] = have - line.qty;
+  }
+
+  const deltas: MovementDeltas = {
+    giftBoxDeltas: [],
+    finishedDeltas,
+    rawDeltas: [],
+    fulfillments: [],
+  };
+
+  await db.transaction(async () => {
+    await applyDeltas(ownerId, deltas, catalog);
+    await insertMovement(
+      ownerId,
+      actorId,
+      'take_spare',
+      { summary: summaryParts.join('\n'), deltas },
+      null,
+    );
+  });
+
+  return {
+    state: await getKitchenMutationState(ownerId, {
+      isAdmin: opts?.isAdmin,
+      catalogBundle: bundle,
+    }),
+  };
 }
 
 /** Admin: set absolute stock for raw / finished / gift box / shipping box. */

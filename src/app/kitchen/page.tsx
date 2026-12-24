@@ -26,6 +26,7 @@ import {
   formatStockStatus,
   formatRawQty,
   finishedSkuLabel,
+  parseFinishedSku,
   bomLineKey,
   normalizeBomQty,
   giftBoxBomNeedsBirdNestChoice,
@@ -251,6 +252,7 @@ function KitchenPageContent() {
   // 備品數量 — bottles taken from 成品樽 at end of shift
   const [spareInputs, setSpareInputs] = useState<Record<string, string>>({});
   const [spareOrderNumber, setSpareOrderNumber] = useState('');
+  const [spareOrderError, setSpareOrderError] = useState('');
   const [historyActionFilter, setHistoryActionFilter] = useState<KitchenAction | ''>('');
   const [orderGiftBoxFilter, setOrderGiftBoxFilter] = useState('');
 
@@ -730,6 +732,7 @@ function KitchenPageContent() {
     await ensureInventory();
     setSpareInputs({});
     setSpareOrderNumber('');
+    setSpareOrderError('');
     setModal('spare');
   };
 
@@ -963,6 +966,11 @@ function KitchenPageContent() {
   };
 
   const submitSpare = async () => {
+    if (!spareOrderNumber.trim()) {
+      setSpareOrderError('請輸入訂單號碼，先記得呢批備品係邊張單用。');
+      return;
+    }
+    setSpareOrderError('');
     const lines = Object.entries(spareInputs)
       .map(([sku, v]) => ({ sku, qty: Math.floor(Number(v)) }))
       .filter((d) => Number.isFinite(d.qty) && d.qty !== 0);
@@ -2191,36 +2199,130 @@ function KitchenPageContent() {
                 <p className="text-sm text-gray-500 mb-4">
                   收工前輸入拎走的備品樽數，會從成品樽庫存扣除。包裝禮盒數量請用「包裝禮盒」。
                 </p>
-                <label className="block text-sm text-gray-600 mb-1">訂單號碼</label>
-                <input
-                  type="text"
-                  className={`${inputCls} w-full mb-4`}
-                  value={spareOrderNumber}
-                  onChange={(e) => setSpareOrderNumber(e.target.value)}
-                  placeholder="例如 12327"
-                />
-                <div className="space-y-2 mb-4">
-                  {(state?.finished ?? []).map((f) => (
-                    <div key={f.sku} className="flex items-center gap-3">
-                      <label className="flex-1 min-w-0 text-sm text-gray-700">
-                        {f.label}
-                        <span className="text-gray-400 text-xs ml-2 tabular-nums">
-                          庫存 {f.quantity}
-                        </span>
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        step={1}
-                        value={spareInputs[f.sku] ?? ''}
-                        onChange={(e) =>
-                          setSpareInputs((prev) => ({ ...prev, [f.sku]: e.target.value }))
-                        }
-                        placeholder="0"
-                        className="w-24 border border-gray-200 rounded-lg px-3 py-2 text-sm text-right tabular-nums"
-                      />
+                <div
+                  className={`mb-4 rounded-xl border-2 p-3 sm:p-4 ${
+                    spareOrderError
+                      ? 'border-red-400 bg-red-50'
+                      : 'border-amber-400 bg-amber-50'
+                  }`}
+                >
+                  <label htmlFor="spare-order-number" className="block text-sm font-semibold text-gray-900 mb-1">
+                    訂單號碼 <span className="text-red-600">*</span>
+                    <span className="ml-2 text-xs font-medium text-amber-800">必填</span>
+                  </label>
+                  <p className="text-xs text-gray-600 mb-2">
+                    呢批備品係邊張單用？請先填訂單號碼，再入樽數。
+                  </p>
+                  <input
+                    id="spare-order-number"
+                    type="text"
+                    inputMode="text"
+                    autoComplete="off"
+                    required
+                    aria-required="true"
+                    aria-invalid={Boolean(spareOrderError)}
+                    className={`${inputCls} w-full min-h-[44px] bg-white ${
+                      spareOrderError ? 'border-red-400 focus:ring-red-400' : 'border-amber-300'
+                    }`}
+                    value={spareOrderNumber}
+                    onChange={(e) => {
+                      setSpareOrderNumber(e.target.value);
+                      if (spareOrderError) setSpareOrderError('');
+                    }}
+                    placeholder="例如 12327"
+                  />
+                  {spareOrderError ? (
+                    <p className="mt-2 text-sm font-medium text-red-700" role="alert">
+                      {spareOrderError}
+                    </p>
+                  ) : null}
+                </div>
+                <div className="space-y-4 mb-4">
+                  {(
+                    [
+                      { key: '25g', title: '25g', match: (sku: string) => parseFinishedSku(sku)?.capacity === '25g' },
+                      { key: '45g', title: '45g', match: (sku: string) => parseFinishedSku(sku)?.capacity === '45g' },
+                      {
+                        key: '75g',
+                        title: '75g',
+                        match: (sku: string) => {
+                          const cap = parseFinishedSku(sku)?.capacity;
+                          return cap === '75g' || cap === '75g_big_belly';
+                        },
+                      },
+                    ] as const
+                  ).map((group) => {
+                    const rows = (state?.finished ?? []).filter((f) => group.match(f.sku));
+                    if (rows.length === 0) return null;
+                    return (
+                      <div key={group.key} className="rounded-xl border border-gray-200 overflow-hidden">
+                        <div className="bg-gray-50 px-3 py-2 text-sm font-semibold text-gray-800">
+                          {group.title}
+                        </div>
+                        <div className="divide-y divide-gray-100 px-3">
+                          {rows.map((f) => (
+                            <div key={f.sku} className="flex items-center gap-3 py-2">
+                              <label className="flex-1 min-w-0 text-sm text-gray-700">
+                                {f.label}
+                                <span className="text-gray-400 text-xs ml-2 tabular-nums">
+                                  庫存 {f.quantity}
+                                </span>
+                              </label>
+                              <input
+                                type="number"
+                                min={0}
+                                step={1}
+                                inputMode="numeric"
+                                value={spareInputs[f.sku] ?? ''}
+                                onChange={(e) =>
+                                  setSpareInputs((prev) => ({ ...prev, [f.sku]: e.target.value }))
+                                }
+                                placeholder="0"
+                                className="w-20 sm:w-24 min-h-[44px] border border-gray-200 rounded-lg px-3 py-2 text-sm text-right tabular-nums"
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                  {(state?.finished ?? []).some((f) => {
+                    const cap = parseFinishedSku(f.sku)?.capacity;
+                    return cap !== '25g' && cap !== '45g' && cap !== '75g' && cap !== '75g_big_belly';
+                  }) && (
+                    <div className="rounded-xl border border-gray-200 overflow-hidden">
+                      <div className="bg-gray-50 px-3 py-2 text-sm font-semibold text-gray-800">其他</div>
+                      <div className="divide-y divide-gray-100 px-3">
+                        {(state?.finished ?? [])
+                          .filter((f) => {
+                            const cap = parseFinishedSku(f.sku)?.capacity;
+                            return cap !== '25g' && cap !== '45g' && cap !== '75g' && cap !== '75g_big_belly';
+                          })
+                          .map((f) => (
+                            <div key={f.sku} className="flex items-center gap-3 py-2">
+                              <label className="flex-1 min-w-0 text-sm text-gray-700">
+                                {f.label}
+                                <span className="text-gray-400 text-xs ml-2 tabular-nums">
+                                  庫存 {f.quantity}
+                                </span>
+                              </label>
+                              <input
+                                type="number"
+                                min={0}
+                                step={1}
+                                inputMode="numeric"
+                                value={spareInputs[f.sku] ?? ''}
+                                onChange={(e) =>
+                                  setSpareInputs((prev) => ({ ...prev, [f.sku]: e.target.value }))
+                                }
+                                placeholder="0"
+                                className="w-20 sm:w-24 min-h-[44px] border border-gray-200 rounded-lg px-3 py-2 text-sm text-right tabular-nums"
+                              />
+                            </div>
+                          ))}
+                      </div>
                     </div>
-                  ))}
+                  )}
                 </div>
                 <div className="flex justify-end gap-2">
                   <button type="button" className="px-4 py-2 rounded-lg border" onClick={() => setModal(null)}>

@@ -283,9 +283,13 @@ export function attachSheetLayout(grid: ScheduleGrid, layout: ScheduleSheetLayou
   return { ...grid, sheet: layout };
 }
 
+function scheduleColumnWidth(grid: ScheduleGrid): number {
+  const tableWidth = grid.sheet?.table.reduce((max, row) => Math.max(max, row.length), 0) || 0;
+  return Math.max(tableWidth, grid.headers.length, 0);
+}
+
 export function sheetColumnIndexes(grid: ScheduleGrid): number[] {
-  const width = grid.sheet?.table[0]?.length || grid.headers.length;
-  return Array.from({ length: width }, (_, i) => i);
+  return Array.from({ length: scheduleColumnWidth(grid) }, (_, i) => i);
 }
 
 export function isScheduleDateLabel(value: string): boolean {
@@ -346,14 +350,40 @@ export function defaultScheduleWindow(today: HongKongClock = hongKongClock()): {
   };
 }
 
-export function isDateLabelInDefaultWindow(
+export function orderedIsoRange(startIso: string, endIso: string): { start: string; end: string } {
+  return startIso <= endIso ? { start: startIso, end: endIso } : { start: endIso, end: startIso };
+}
+
+export function isDateLabelInIsoRange(
   label: string,
+  startIso: string,
+  endIso: string,
   today: HongKongClock = hongKongClock(),
 ): boolean {
   const iso = scheduleLabelIsoDate(label, today);
   if (!iso) return false;
+  const range = orderedIsoRange(startIso, endIso);
+  return iso >= range.start && iso <= range.end;
+}
+
+export function isDateLabelInDefaultWindow(
+  label: string,
+  today: HongKongClock = hongKongClock(),
+): boolean {
   const window = defaultScheduleWindow(today);
-  return iso >= window.start && iso <= window.end;
+  return isDateLabelInIsoRange(label, window.start, window.end, today);
+}
+
+/** Map sheet date labels such as 12月22日 onto an inclusive ISO range. */
+export function scheduleLabelsToIsoRange(
+  startLabel: string,
+  endLabel: string,
+  today: HongKongClock = hongKongClock(),
+): { start: string; end: string } | null {
+  const startIso = startLabel.trim() ? scheduleLabelIsoDate(startLabel, today) : null;
+  const endIso = endLabel.trim() ? scheduleLabelIsoDate(endLabel, today) : null;
+  if (!startIso && !endIso) return null;
+  return orderedIsoRange(startIso || endIso!, endIso || startIso!);
 }
 
 export function isTodayScheduleRow(
@@ -371,17 +401,20 @@ export function formatScheduleWindowLabel(isoDate: string): string {
 }
 
 /**
- * Body-row indexes for the default window. Includes undated note rows that sit
- * between the first and last in-window date, and note rows immediately above
- * the first in-window date.
+ * Body-row indexes for an inclusive ISO date range. Includes undated note rows
+ * that sit between the first and last in-range date, and note rows immediately
+ * above the first in-range date.
  */
-export function defaultWindowBodyIndexes(
+export function rangeWindowBodyIndexes(
   rows: string[][],
+  startIso: string,
+  endIso: string,
   today: HongKongClock = hongKongClock(),
 ): number[] {
+  const range = orderedIsoRange(startIso, endIso);
   const inWindow = rows
     .map((row, index) => ({ index, label: (row[0] || '').trim() }))
-    .filter((row) => isDateLabelInDefaultWindow(row.label, today));
+    .filter((row) => isDateLabelInIsoRange(row.label, range.start, range.end, today));
   if (inWindow.length === 0) return [];
 
   const first = inWindow[0].index;
@@ -395,23 +428,56 @@ export function defaultWindowBodyIndexes(
   const indexes: number[] = [];
   for (let i = start; i <= last; i++) {
     const label = (rows[i][0] || '').trim();
-    if (isScheduleDateLabel(label) && !isDateLabelInDefaultWindow(label, today)) continue;
+    if (isScheduleDateLabel(label) && !isDateLabelInIsoRange(label, range.start, range.end, today)) continue;
     indexes.push(i);
   }
   return indexes;
 }
 
-export function rowMatchesQuery(row: string[], query: string): boolean {
+/**
+ * Body-row indexes for the default window. Includes undated note rows that sit
+ * between the first and last in-window date, and note rows immediately above
+ * the first in-window date.
+ */
+export function defaultWindowBodyIndexes(
+  rows: string[][],
+  today: HongKongClock = hongKongClock(),
+): number[] {
+  const window = defaultScheduleWindow(today);
+  return rangeWindowBodyIndexes(rows, window.start, window.end, today);
+}
+
+/** Body-row indexes for a user-chosen start/end pair of sheet date labels. */
+export function scheduleLabelRangeBodyIndexes(
+  rows: string[][],
+  startLabel: string,
+  endLabel: string,
+  today: HongKongClock = hongKongClock(),
+): number[] {
+  const range = scheduleLabelsToIsoRange(startLabel, endLabel, today);
+  if (!range) return [];
+  return rangeWindowBodyIndexes(rows, range.start, range.end, today);
+}
+
+export function rowMatchesQuery(row: string[], query: string, columnIndexes?: number[]): boolean {
   const needle = query.trim().toLowerCase();
   if (!needle) return true;
-  return row.some((cell) => cell.toLowerCase().includes(needle));
+  const cells = columnIndexes ? columnIndexes.map((index) => row[index] || '') : row;
+  return cells.some((cell) => cell.toLowerCase().includes(needle));
 }
 
 /**
  * Keep matching rows. Choosing a date also keeps undated note rows immediately
  * above that day so weekly notes stay with it.
+ * When columnIndexes is set, search only those columns so hidden sheet columns
+ * cannot match a query the page is not showing.
  */
-export function filterScheduleRows(rows: string[][], query: string, dateLabel: string): string[][] {
+export function filterScheduleRows(
+  rows: string[][],
+  query: string,
+  dateLabel: string,
+  columnIndexes?: number[],
+): string[][] {
   const q = query.trim();
   const date = dateLabel.trim();
   if (!q && !date) return rows;
@@ -421,7 +487,7 @@ export function filterScheduleRows(rows: string[][], query: string, dateLabel: s
   if (date) {
     for (let i = 0; i < rows.length; i++) {
       if ((rows[i][0] || '').trim() !== date) continue;
-      if (q && !rowMatchesQuery(rows[i], q)) continue;
+      if (q && !rowMatchesQuery(rows[i], q, columnIndexes)) continue;
       keep[i] = true;
       for (let j = i - 1; j >= 0; j--) {
         if (isScheduleDateLabel(rows[j][0] || '')) break;
@@ -432,18 +498,49 @@ export function filterScheduleRows(rows: string[][], query: string, dateLabel: s
   }
 
   for (let i = 0; i < rows.length; i++) {
-    if (rowMatchesQuery(rows[i], q)) keep[i] = true;
+    if (rowMatchesQuery(rows[i], q, columnIndexes)) keep[i] = true;
   }
   return rows.filter((_, index) => keep[index]);
 }
 
+export function hiddenColumnSet(grid: ScheduleGrid): Set<number> {
+  const hidden = grid.sheet?.hiddenColumns;
+  if (!Array.isArray(hidden) || hidden.length === 0) return new Set();
+  return new Set(hidden.filter((index) => Number.isInteger(index) && index >= 0));
+}
+
 export function visibleColumnIndexes(grid: ScheduleGrid): number[] {
-  if (grid.sheet) return sheetColumnIndexes(grid);
+  const width = scheduleColumnWidth(grid);
+  const hidden = hiddenColumnSet(grid);
   const indexes: number[] = [];
-  for (let i = 0; i < grid.headers.length; i++) {
-    indexes.push(i);
+  for (let i = 0; i < width; i++) {
+    if (!hidden.has(i)) indexes.push(i);
   }
   return indexes;
+}
+
+export function coveringMerge(merges: ScheduleMerge[], row: number, col: number): ScheduleMerge | null {
+  return (
+    merges.find(
+      (merge) =>
+        row >= merge.row &&
+        row < merge.row + merge.rowSpan &&
+        col >= merge.col &&
+        col < merge.col + merge.colSpan,
+    ) ?? null
+  );
+}
+
+/** First visible column inside a merge, so a merge that starts on a hidden column still renders. */
+export function visibleMergeOriginCol(merge: ScheduleMerge, visibleColumns: number[]): number | null {
+  for (const col of visibleColumns) {
+    if (col >= merge.col && col < merge.col + merge.colSpan) return col;
+  }
+  return null;
+}
+
+export function visibleMergeColSpan(merge: ScheduleMerge, visibleColumns: number[]): number {
+  return visibleColumns.filter((col) => col >= merge.col && col < merge.col + merge.colSpan).length;
 }
 
 export function mergeAt(

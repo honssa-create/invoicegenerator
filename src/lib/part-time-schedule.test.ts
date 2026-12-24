@@ -11,9 +11,12 @@ import {
   parseSheetsGridPayload,
   scheduleDateLabels,
   scheduleGridsEqual,
+  scheduleLabelRangeBodyIndexes,
   snapshotSlotAt,
   todayScheduleLabel,
   visibleColumnIndexes,
+  visibleMergeColSpan,
+  visibleMergeOriginCol,
 } from './part-time-schedule';
 
 const SAMPLE = [
@@ -84,6 +87,16 @@ describe('filterScheduleRows', () => {
     expect(rows.some((row) => row[0] === '9月28日')).toBe(true);
     expect(rows.some((row) => row[0] === '12月10日')).toBe(true);
   });
+
+  it('does not match search text that only exists in hidden columns', () => {
+    const rows = [
+      ['12月22日', '二', '回禮包裝', '', '燉燕窩', '嫻 10-3', '華 10-5', '12', '華 10-6', ''],
+      ['12月23日', '三', '包裝', '', '燉燕窩', '', '', '8', '嫻 10-3', ''],
+    ];
+    const visible = [0, 1, 2, 3, 4, 7, 8, 9];
+    const matched = filterScheduleRows(rows, '嫻', '', visible);
+    expect(matched.map((row) => row[0])).toEqual(['12月23日']);
+  });
 });
 
 describe('visibleColumnIndexes', () => {
@@ -96,6 +109,56 @@ describe('visibleColumnIndexes', () => {
     expect(headers).toContain('合共');
     expect(headers).toContain('人手');
     expect(headers).toContain('Notes');
+  });
+
+  it('hides sheet columns marked hidden, leaving one 人手 column', () => {
+    const grid = normalizeScheduleGrid({
+      title: '12月工作表',
+      headers: ['日期', '星期', 'AM', '', 'PM', '📝 備註', '🧑‍🤝‍🧑 人手安排', '合共', '人手', 'Notes'],
+      rows: [['12月24日', '四', 'AM work', '', 'PM work', 'hidden note', 'hidden staff', '3', '華 10-6', 'ok']],
+      sheet: {
+        columnWidths: [100, 49, 411, 36, 448, 96, 120, 285, 145, 322],
+        hiddenColumns: [5, 6],
+        hiddenRows: [false, false, false],
+        merges: [{ row: 0, col: 0, rowSpan: 1, colSpan: 8 }],
+        table: [
+          [{ text: '12月工作表' }],
+          [{ text: '日期' }, { text: '星期' }, { text: 'AM' }, { text: '' }, { text: 'PM' }, { text: '📝 備註' }, { text: '🧑‍🤝‍🧑 人手安排' }, { text: '合共' }, { text: '人手' }, { text: 'Notes' }],
+          [{ text: '12月24日' }],
+        ],
+      },
+    })!;
+    const headers = visibleColumnIndexes(grid).map((index) => grid.headers[index]);
+    expect(headers).toEqual(['日期', '星期', 'AM', '', 'PM', '合共', '人手', 'Notes']);
+    expect(headers.filter((header) => header.includes('人手'))).toEqual(['人手']);
+    expect(headers).not.toContain('📝 備註');
+    expect(headers).not.toContain('🧑‍🤝‍🧑 人手安排');
+  });
+
+  it('still shows every column on older copies that have no hiddenColumns', () => {
+    const grid = normalizeScheduleGrid({
+      title: '12月工作表',
+      headers: ['日期', '星期', 'AM', '', 'PM', '備註', '人手安排', '合共', '人手', 'Notes'],
+      rows: [['12月24日', '四']],
+      sheet: {
+        columnWidths: [100, 49, 411, 36, 448, 96, 120, 285, 145, 322],
+        hiddenRows: [false, false, false],
+        merges: [],
+        table: [[{ text: '12月工作表' }], [{ text: '日期' }], [{ text: '12月24日' }]],
+      },
+    })!;
+    expect(grid.sheet?.hiddenColumns).toEqual([]);
+    expect(visibleColumnIndexes(grid)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  });
+
+  it('shrinks a title merge so hidden columns do not break the span', () => {
+    const visible = [0, 1, 2, 3, 4, 7, 8, 9];
+    const titleMerge = { row: 0, col: 0, rowSpan: 1, colSpan: 8 };
+    expect(visibleMergeOriginCol(titleMerge, visible)).toBe(0);
+    expect(visibleMergeColSpan(titleMerge, visible)).toBe(6);
+    const mergeStartingOnHidden = { row: 2, col: 5, rowSpan: 1, colSpan: 3 };
+    expect(visibleMergeOriginCol(mergeStartingOnHidden, visible)).toBe(7);
+    expect(visibleMergeColSpan(mergeStartingOnHidden, visible)).toBe(1);
   });
 });
 
@@ -192,6 +255,47 @@ describe('default schedule window', () => {
   });
 });
 
+describe('chosen date range', () => {
+  const today = { date: '2026-12-24', hour: 12, minute: 0 };
+  const rows = [
+    ['', '', 'week note'],
+    ['12月21日', '一'],
+    ['12月22日', '二'],
+    ['12月23日', '三'],
+    ['', '', 'mid note'],
+    ['12月24日', '四'],
+    ['12月25日', '五'],
+    ['1月3日', '日'],
+    ['1月4日', '一'],
+  ];
+
+  it('keeps only the sheet days inside the chosen start and end labels', () => {
+    const kept = scheduleLabelRangeBodyIndexes(rows, '12月22日', '12月25日', today).map((index) => rows[index][0] || rows[index][2]);
+    expect(kept).toEqual(['12月22日', '12月23日', 'mid note', '12月24日', '12月25日']);
+    expect(kept).not.toContain('12月21日');
+    expect(kept).not.toContain('1月3日');
+    expect(kept).not.toContain('week note');
+  });
+
+  it('accepts the range in either order and a single chosen day', () => {
+    expect(scheduleLabelRangeBodyIndexes(rows, '12月25日', '12月23日', today).map((index) => rows[index][0])).toEqual([
+      '12月23日',
+      '',
+      '12月24日',
+      '12月25日',
+    ]);
+    expect(scheduleLabelRangeBodyIndexes(rows, '12月24日', '', today).map((index) => rows[index][0] || rows[index][2])).toEqual([
+      'mid note',
+      '12月24日',
+    ]);
+  });
+
+  it('keeps a New Year range using the same year inference as the default window', () => {
+    const kept = scheduleLabelRangeBodyIndexes(rows, '12月25日', '1月3日', today).map((index) => rows[index][0]);
+    expect(kept).toEqual(['12月25日', '1月3日']);
+  });
+});
+
 describe('normalizeScheduleGrid', () => {
   const uploaded = {
     title: '👩🏻‍💻🎀 12月工作表',
@@ -221,8 +325,19 @@ describe('normalizeScheduleGrid', () => {
     expect(grid?.title).toContain('12月工作表');
     expect(scheduleDateLabels(grid!)).toEqual(['12月1日', '12月24日', '1月5日']);
     expect(grid?.sheet?.columnWidths[2]).toBe(411);
+    expect(grid?.sheet?.hiddenColumns).toEqual([5, 6]);
     expect(grid?.sheet?.merges[0]).toEqual({ row: 0, col: 0, rowSpan: 1, colSpan: 8 });
     expect(grid?.sheet?.table[0][0].bold).toBe(true);
+    expect(visibleColumnIndexes(grid!).map((index) => grid!.headers[index])).toEqual([
+      '日期',
+      '星期',
+      'AM',
+      '',
+      'PM',
+      '合共',
+      '人手',
+      'Notes',
+    ]);
   });
 
   it('accepts a wrapped { grid } upload body', () => {

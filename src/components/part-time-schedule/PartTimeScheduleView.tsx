@@ -1,0 +1,429 @@
+'use client';
+
+import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { TITLE, bi } from '@/lib/ui-labels';
+import {
+  DEFAULT_SCHEDULE_COLUMN_WIDTHS,
+  filterScheduleRows,
+  isScheduleDateLabel,
+  mergeAt,
+  scheduleDateLabels,
+  todayScheduleLabel,
+  visibleColumnIndexes,
+  type ScheduleCell,
+  type ScheduleGrid,
+  type SnapshotSlot,
+} from '@/lib/part-time-schedule';
+
+interface SnapshotSummary {
+  id: number;
+  snapshotDate: string;
+  slot: SnapshotSlot;
+  capturedAt: string;
+  title: string;
+}
+
+interface ScheduleResponse {
+  source: 'live' | 'snapshot';
+  liveError: string | null;
+  snapshot: SnapshotSummary | null;
+  snapshots: SnapshotSummary[];
+  grid: ScheduleGrid;
+  error?: string;
+}
+
+const SHEET_FONT = 'Arial, "Noto Sans TC", "PingFang TC", sans-serif';
+
+function cellStyle(cell: ScheduleCell | undefined, width: number): CSSProperties {
+  return {
+    width,
+    minWidth: width,
+    maxWidth: width,
+    background: cell?.bg || '#ffffff',
+    color: cell?.fg || '#000000',
+    fontWeight: cell?.bold ? 700 : 400,
+    fontFamily: SHEET_FONT,
+    fontSize: 13,
+    textAlign: 'center',
+    verticalAlign: 'middle',
+    whiteSpace: 'pre-wrap',
+    border: '1px solid #d0d0d0',
+    padding: '2px 3px',
+    lineHeight: 1.25,
+  };
+}
+
+export default function PartTimeScheduleView() {
+  const [data, setData] = useState<ScheduleResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [query, setQuery] = useState('');
+  const [dateLabel, setDateLabel] = useState('');
+  const [snapshotDate, setSnapshotDate] = useState('');
+  const [snapshotSlot, setSnapshotSlot] = useState<SnapshotSlot | ''>('');
+  const [viewingSnapshot, setViewingSnapshot] = useState(false);
+  const [showHiddenRows, setShowHiddenRows] = useState(true);
+  const fieldClass =
+    'w-full min-h-[44px] rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-brand-500';
+
+  const load = useCallback(async (date?: string, slot?: string) => {
+    setError('');
+    const params = new URLSearchParams();
+    if (date && slot) {
+      params.set('date', date);
+      params.set('slot', slot);
+    }
+    const res = await fetch(`/api/part-time-schedule${params.toString() ? `?${params}` : ''}`);
+    const body = (await res.json().catch(() => ({}))) as ScheduleResponse;
+    if (!res.ok) throw new Error(body.error || '無法載入兼職工作表');
+    setData(body);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    load()
+      .catch((err: unknown) => {
+        if (!cancelled) setError(err instanceof Error ? err.message : '無法載入兼職工作表');
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [load]);
+
+  const snapshotDates = useMemo(() => {
+    const dates = new Set((data?.snapshots || []).map((row) => row.snapshotDate));
+    return Array.from(dates);
+  }, [data]);
+
+  const slotsForDate = useMemo(() => {
+    if (!snapshotDate) return [] as SnapshotSlot[];
+    return (data?.snapshots || [])
+      .filter((row) => row.snapshotDate === snapshotDate)
+      .map((row) => row.slot);
+  }, [data, snapshotDate]);
+
+  const grid = data?.grid;
+  const dateOptions = useMemo(() => (grid ? scheduleDateLabels(grid) : []), [grid]);
+  const columns = useMemo(() => (grid ? visibleColumnIndexes(grid) : []), [grid]);
+  const filtering = Boolean(query.trim() || dateLabel.trim());
+  const filteredRows = useMemo(
+    () => (grid ? filterScheduleRows(grid.rows, query, dateLabel) : []),
+    [grid, query, dateLabel],
+  );
+  const filteredBodyIndexes = useMemo(() => {
+    if (!grid) return [] as number[];
+    const kept = filterScheduleRows(grid.rows, query, dateLabel);
+    const indexes: number[] = [];
+    let searchFrom = 0;
+    for (const row of kept) {
+      const found = grid.rows.findIndex(
+        (candidate, index) => index >= searchFrom && candidate === row,
+      );
+      const fallback = grid.rows.findIndex(
+        (candidate, index) =>
+          index >= searchFrom &&
+          candidate.length === row.length &&
+          candidate.every((cell, col) => cell === row[col]),
+      );
+      const match = found >= 0 ? found : fallback;
+      if (match >= 0) {
+        indexes.push(match);
+        searchFrom = match + 1;
+      }
+    }
+    return indexes;
+  }, [grid, query, dateLabel]);
+  const todayLabel = todayScheduleLabel();
+  const widths = grid?.sheet?.columnWidths?.length
+    ? grid.sheet.columnWidths
+    : DEFAULT_SCHEDULE_COLUMN_WIDTHS;
+
+  const openSnapshot = async () => {
+    if (!snapshotDate || !snapshotSlot) return;
+    setLoading(true);
+    setViewingSnapshot(true);
+    try {
+      await load(snapshotDate, snapshotSlot);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '無法載入副本');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const openLive = async () => {
+    setLoading(true);
+    setViewingSnapshot(false);
+    setSnapshotDate('');
+    setSnapshotSlot('');
+    try {
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '無法載入兼職工作表');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const sheetTable = grid?.sheet?.table;
+  const merges = grid?.sheet?.merges ?? [];
+
+  return (
+    <div>
+      <div className="page-header">
+        <div>
+          <h1 className="page-title">{TITLE.partTimeSchedule}</h1>
+          <p className="mt-1 text-sm text-gray-600">
+            {bi(
+              'Read-only copy of the part-time work sheet. Saved at 10:00 and 17:00 Hong Kong time.',
+              '唯讀顯示兼職工作表。每日香港時間 10:00 及 17:00 儲存副本。',
+            )}
+          </p>
+        </div>
+      </div>
+
+      <div className="mb-4 grid gap-3 rounded-xl border border-gray-200 bg-white p-4 shadow-sm lg:grid-cols-2">
+        <div className="flex flex-wrap items-end gap-2">
+          <button
+            type="button"
+            className={`btn ${
+              !viewingSnapshot
+                ? 'bg-brand-600 text-white hover:bg-brand-700'
+                : 'border border-gray-300 bg-white text-gray-800 hover:bg-gray-50'
+            }`}
+            onClick={() => void openLive()}
+          >
+            {bi('Latest sheet', '最新工作表')}
+          </button>
+          <label className="text-sm text-gray-700">
+            <span className="mb-1 block">{bi('Saved copy date', '副本日期')}</span>
+            <select
+              className={`${fieldClass} min-w-[10rem]`}
+              value={snapshotDate}
+              onChange={(event) => {
+                setSnapshotDate(event.target.value);
+                setSnapshotSlot('');
+              }}
+            >
+              <option value="">{bi('Choose date', '選擇日期')}</option>
+              {snapshotDates.map((date) => (
+                <option key={date} value={date}>
+                  {date}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="text-sm text-gray-700">
+            <span className="mb-1 block">{bi('Copy time', '副本時間')}</span>
+            <select
+              className={`${fieldClass} min-w-[8rem]`}
+              value={snapshotSlot}
+              onChange={(event) => setSnapshotSlot(event.target.value as SnapshotSlot | '')}
+              disabled={!snapshotDate}
+            >
+              <option value="">{bi('Choose time', '選擇時間')}</option>
+              {slotsForDate.map((slot) => (
+                <option key={slot} value={slot}>
+                  {slot}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button
+            type="button"
+            className="btn border border-gray-300 bg-white text-gray-800 hover:bg-gray-50 disabled:opacity-50"
+            disabled={!snapshotDate || !snapshotSlot}
+            onClick={() => void openSnapshot()}
+          >
+            {bi('Open saved copy', '開啟已儲存副本')}
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-end gap-2">
+          <label className="text-sm text-gray-700">
+            <span className="mb-1 block">{bi('Jump to day', '跳至日子')}</span>
+            <select
+              className={`${fieldClass} min-w-[9rem]`}
+              value={dateLabel}
+              onChange={(event) => setDateLabel(event.target.value)}
+            >
+              <option value="">{bi('All days', '全部日子')}</option>
+              {dateOptions.map((label) => (
+                <option key={label} value={label}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="min-w-[12rem] flex-1 text-sm text-gray-700">
+            <span className="mb-1 block">{bi('Search', '搜尋')}</span>
+            <input
+              className={fieldClass}
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder={bi('Date, task, or name', '日期、工作或人名')}
+            />
+          </label>
+          <label className="flex items-center gap-2 pb-2 text-sm text-gray-700">
+            <input
+              type="checkbox"
+              checked={showHiddenRows}
+              onChange={(event) => setShowHiddenRows(event.target.checked)}
+            />
+            {bi('Show past days hidden on the sheet', '顯示工作表上已隱藏的過去日子')}
+          </label>
+        </div>
+      </div>
+
+      {data?.source === 'snapshot' && (
+        <p className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          {viewingSnapshot || data.snapshot
+            ? bi(
+                `Showing saved copy ${data.snapshot?.snapshotDate ?? ''} ${data.snapshot?.slot ?? ''} HKT.`,
+                `正在顯示已儲存副本 ${data.snapshot?.snapshotDate ?? ''} ${data.snapshot?.slot ?? ''}（香港時間）。`,
+              )
+            : null}
+          {data.liveError ? ` ${data.liveError}` : ''}
+        </p>
+      )}
+
+      {loading && <p className="text-sm text-gray-500">{bi('Loading…', '載入中…')}</p>}
+      {error && <p className="mb-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">{error}</p>}
+
+      {grid && !loading && (
+        <div className="overflow-hidden rounded-sm border border-[#c0c0c0] bg-white">
+          <div className="overflow-x-auto">
+            {sheetTable ? (
+              <table
+                className="border-collapse"
+                style={{ fontFamily: SHEET_FONT, fontSize: 13, tableLayout: 'fixed' }}
+              >
+                <tbody>
+                  {sheetTable.map((row, rowIndex) => {
+                    const rowVisible = (index: number) => {
+                      if (index < 2) return true;
+                      if (!showHiddenRows && grid.sheet?.hiddenRows?.[index]) return false;
+                      if (filtering && !filteredBodyIndexes.includes(index - 2)) return false;
+                      return true;
+                    };
+                    if (!rowVisible(rowIndex)) return null;
+                    const mergeFits = (merge: { row: number; rowSpan: number } | null) => {
+                      if (!merge) return false;
+                      for (let r = merge.row; r < merge.row + merge.rowSpan; r++) {
+                        if (!rowVisible(r)) return false;
+                      }
+                      return true;
+                    };
+                    return (
+                      <tr key={rowIndex}>
+                        {columns.map((colIndex) => {
+                          if (rowIndex === 0 && colIndex > 0) return null;
+                          const covering = merges.find(
+                            (merge) =>
+                              rowIndex >= merge.row &&
+                              rowIndex < merge.row + merge.rowSpan &&
+                              colIndex >= merge.col &&
+                              colIndex < merge.col + merge.colSpan,
+                          );
+                          if (covering && mergeFits(covering) && !(covering.row === rowIndex && covering.col === colIndex)) {
+                            return null;
+                          }
+                          const merge = mergeAt(merges, rowIndex, colIndex);
+                          const activeMerge = mergeFits(merge) ? merge : null;
+                          const cell = row[colIndex];
+                          const width = widths[colIndex] || 100;
+                          const titleCell = rowIndex === 0 && colIndex === 0;
+                          return (
+                            <td
+                              key={colIndex}
+                              rowSpan={activeMerge?.rowSpan}
+                              colSpan={titleCell ? columns.length : activeMerge?.colSpan}
+                              style={{
+                                ...cellStyle(cell, width),
+                                position: rowIndex <= 1 ? 'sticky' : undefined,
+                                top: rowIndex === 0 ? 0 : rowIndex === 1 ? 28 : undefined,
+                                zIndex: rowIndex <= 1 ? 2 : undefined,
+                                textAlign: titleCell ? 'left' : 'center',
+                                paddingLeft: titleCell ? 8 : 3,
+                              }}
+                            >
+                              {cell?.text || ''}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            ) : (
+              <table
+                className="border-collapse"
+                style={{ fontFamily: SHEET_FONT, fontSize: 13, tableLayout: 'fixed' }}
+              >
+                <thead>
+                  <tr>
+                    <th
+                      colSpan={Math.max(columns.length, 1)}
+                      style={cellStyle({ text: grid.title, bold: true }, 800)}
+                    >
+                      {grid.title}
+                    </th>
+                  </tr>
+                  <tr>
+                    {columns.map((index) => (
+                      <th
+                        key={index}
+                        style={cellStyle({ text: grid.headers[index], bg: '#fff2cc', bold: true }, widths[index] || 100)}
+                      >
+                        {grid.headers[index]}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredRows.length === 0 && (
+                    <tr>
+                      <td
+                        colSpan={Math.max(columns.length, 1)}
+                        style={cellStyle({ text: '' }, 800)}
+                      >
+                        {bi('No matching rows.', '沒有符合的列。')}
+                      </td>
+                    </tr>
+                  )}
+                  {filteredRows.map((row, rowIndex) => {
+                    const label = (row[0] || '').trim();
+                    const weekend = row[1] === '六' || row[1] === '日';
+                    return (
+                      <tr key={`${label}-${rowIndex}`}>
+                        {columns.map((index) => (
+                          <td
+                            key={index}
+                            style={cellStyle(
+                              {
+                                text: row[index] || '',
+                                bg: label === todayLabel ? '#fff2cc' : weekend && isScheduleDateLabel(label) ? '#d9d9d9' : undefined,
+                              },
+                              widths[index] || 100,
+                            )}
+                          >
+                            {row[index] || ''}
+                          </td>
+                        ))}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

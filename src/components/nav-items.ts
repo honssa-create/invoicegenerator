@@ -26,6 +26,7 @@ export const NAV_ITEMS: NavItem[] = [
   { href: '/rentals/templates', label: NAV.templates, icon: '📋', section: 'rentals' },
   { href: '/expenses', label: NAV.expenses, icon: '🧾', section: 'expenses' },
   { href: '/part-time', label: NAV.partTime, icon: '⏱️', section: 'part_time' },
+  { href: '/part-time-schedule', label: NAV.partTimeSchedule, icon: '📅', section: 'part_time_schedule' },
   { href: '/reconciliation', label: NAV.reconciliation, icon: '🏦', section: 'reconciliation' },
   { href: '/payment-ledger', label: NAV.paymentLedger, icon: '💳', section: 'payment_ledger' },
   { href: '/cashflow', label: NAV.cashflow, icon: '💹', section: 'cashflow' },

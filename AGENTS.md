@@ -78,6 +78,12 @@ InvoiceFlow is a single **Next.js 14 (App Router)** app backed by **PostgreSQL**
   3. **Restock / stewing**: raw restock and finished stock from kitchen-prep completion; void movements via admin path.
 - APIs: `GET /api/kitchen/state`, `POST /api/kitchen/make-gift-box`, `POST /api/kitchen/allocate-gift-box`, `POST /api/kitchen/make-return-gift`, `POST /api/kitchen/restock`, `PATCH /api/kitchen/settings`, `POST /api/kitchen/movements/[id]/void` — mutating routes return fresh `state`.
 
+### Part-time work schedule (`/part-time-schedule`)
+- Read-only view of Google Sheet tab `Grok - part time work - OCT` (spreadsheet `18pSEEw5VaBOrokDwGS3Uc3r0Uff2BcjGw4wvUmLjZBM`, gid `340108317`). The app never writes to the Sheet.
+- Live reads use a Google service account (`GOOGLE_SERVICE_ACCOUNT_JSON`, or `GOOGLE_SERVICE_ACCOUNT_EMAIL` + `GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY`) with Viewer access. Optional `GOOGLE_SHEETS_API_KEY` works only if the sheet is public. Optional local `PART_TIME_SCHEDULE_CSV_PATH` is a development fallback only.
+- Snapshots of the full tab are stored in `part_time_schedule_snapshots` at 10:00 and 17:00 Asia/Hong_Kong. Cron: `GET|POST /api/cron/part-time-schedule` with `Authorization: Bearer $CRON_SECRET`. GitHub Actions: `.github/workflows/part-time-schedule-cron.yml`. Intermediate edits between those two times are not kept. Old snapshots stay even if dates later disappear from the Sheet.
+- Colleagues open `/part-time-schedule` (permission `part_time_schedule`, seeded read-only for operator and accountant). They can jump to past days and open a saved date + 10:00 or 17:00 copy.
+
 ### Kitchen Prep — ingredient calculator (`/kitchen-prep`)
 - Independent **廚房備料系統** for stewed bird's-nest prep: `kitchen_prep_orders` table, logic in `src/lib/kitchen-prep.ts` + `src/lib/kitchen-prep-server.ts`.
 - **List** (`/kitchen-prep`): scheduled orders — stewing date, order ID, Daily/Wedding type, status; row click → detail.

@@ -1,0 +1,39 @@
+name: Part-time schedule snapshot
+
+on:
+  schedule:
+    # Asia/Hong_Kong is UTC+8 year-round. GitHub Actions cron is UTC.
+    # 10:00 HKT
+    - cron: '0 2 * * *'
+    # 17:00 HKT
+    - cron: '0 9 * * *'
+  workflow_dispatch:
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Save part-time schedule snapshot
+        env:
+          APP_URL: ${{ secrets.APP_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          set -euo pipefail
+          if [ -z "${APP_URL:-}" ] || [ -z "${CRON_SECRET:-}" ]; then
+            echo "Missing GitHub secrets: APP_URL and/or CRON_SECRET"
+            exit 1
+          fi
+          BASE="${APP_URL%/}"
+          HTTP_CODE=$(curl -sS --max-time 120 -o /tmp/part-time-schedule-cron-body.json -w '%{http_code}' \
+            -H "Authorization: Bearer ${CRON_SECRET}" \
+            "${BASE}/api/cron/part-time-schedule")
+          echo "HTTP ${HTTP_CODE}"
+          cat /tmp/part-time-schedule-cron-body.json
+          echo
+          case "${HTTP_CODE}" in
+            2??) ;;
+            *)
+              echo "Part-time schedule snapshot failed with HTTP ${HTTP_CODE}"
+              exit 1
+              ;;
+          esac

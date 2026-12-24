@@ -11,16 +11,23 @@ import {
   type ShippingBoxImportPreview,
 } from '@/lib/shipping-box-inventory';
 
+export type ProductInventoryUpdate = Pick<KitchenState, 'shippingBoxes'> & {
+  inventoryProducts?: InventoryProductRow[];
+};
+
 type KitchenShippingBoxInventoryProps = {
   boxes: ShippingBoxRow[];
   products: InventoryProductRow[];
   isAdmin: boolean;
   busy: boolean;
   onAdjust: (box: ShippingBoxRow) => void;
-  onImported: (state: KitchenState) => void;
+  onImported: (state: ProductInventoryUpdate) => void;
   onError: (message: string) => void;
   onSuccess: (message: string) => void;
   onBusy: (busy: boolean) => void;
+  importUrl?: string;
+  createProductUrl?: string;
+  className?: string;
 };
 
 function shortfallClass(shortfall: number): string {
@@ -72,6 +79,9 @@ export default function KitchenShippingBoxInventory({
   onError,
   onSuccess,
   onBusy,
+  importUrl = '/api/kitchen/shipping-boxes/import',
+  createProductUrl = '/api/kitchen/inventory-products',
+  className = 'mt-4 mb-6 rounded-xl border border-gray-200 bg-white p-5',
 }: KitchenShippingBoxInventoryProps) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [preview, setPreview] = useState<ShippingBoxImportPreview | null>(null);
@@ -116,7 +126,7 @@ export default function KitchenShippingBoxInventory({
     if (preview.changes.length === 0 && preview.additions.length === 0) return;
     onBusy(true);
     try {
-      const res = await fetch('/api/kitchen/shipping-boxes/import', {
+      const res = await fetch(importUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -159,7 +169,7 @@ export default function KitchenShippingBoxInventory({
     if (!isAdmin || busy) return;
     onBusy(true);
     try {
-      const res = await fetch('/api/kitchen/inventory-products', {
+      const res = await fetch(createProductUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -186,7 +196,7 @@ export default function KitchenShippingBoxInventory({
   const canApply = preview != null && preview.error == null && (preview.changes.length > 0 || preview.additions.length > 0);
 
   return (
-    <div className="mt-4 mb-6 rounded-xl border border-gray-200 bg-white p-5">
+    <div className={className}>
       <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-3 mb-3">
         <div>
           <h3 className="font-semibold text-gray-900">{bi('Product inventory', '產品庫存')}</h3>

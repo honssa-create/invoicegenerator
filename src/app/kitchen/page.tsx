@@ -1214,7 +1214,7 @@ function KitchenPageContent() {
           })
         }
         onImported={(next) => {
-          applyKitchenState(next);
+          applyKitchenState(next as KitchenState);
           setShippingStockRevision((revision) => revision + 1);
         }}
         onError={(message) => flash(message, 'error')}

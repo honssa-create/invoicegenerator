@@ -814,6 +814,34 @@ export async function getKitchenShippingBoxInventoryRows(
   }));
 }
 
+export type ProductInventoryTable = {
+  shippingBoxes: Array<{ boxId: string; label: string; quantity: number; needed: number }>;
+  inventoryProducts: InventoryProductRow[];
+};
+
+/**
+ * Same 產品庫存 rows used on Stock Planning: four outer boxes plus supply products.
+ * Reads kitchen_shipping_boxes and kitchen_inventory_products; does not copy them.
+ */
+export async function getProductInventoryTable(
+  userId: number,
+  catalogBundle?: KitchenCatalogBundle,
+): Promise<ProductInventoryTable> {
+  const bundle = catalogBundle ?? await loadKitchenCatalog(userId);
+  const [shippingBoxes, inventoryProducts] = await Promise.all([
+    getKitchenShippingBoxInventoryRows(userId, bundle),
+    loadInventoryProducts(userId),
+  ]);
+  return { shippingBoxes, inventoryProducts };
+}
+
+export function productInventoryFromKitchenState(state: KitchenState): ProductInventoryTable {
+  return {
+    shippingBoxes: state.shippingBoxes ?? [],
+    inventoryProducts: state.inventoryProducts ?? [],
+  };
+}
+
 /** One stock read + open-order shipping need for kitchen widgets (avoids duplicate loadStockMaps / getOpenOrdersSlice). */
 export async function getKitchenWidgetInventoryContext(
   userId: number,

@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import AppLayout from '@/components/AppLayout';
+import StocksProductInventory from '@/components/StocksProductInventory';
 import { compressImage } from '@/lib/imageCompression';
 import {
   formatStockQty,
@@ -336,7 +337,10 @@ export default function StocksPage() {
         <div>
           <h1 className="page-title">{TITLE.stocks}</h1>
           <p className="text-gray-500 mt-1 text-sm sm:text-base">
-            {bi('Company-wide stock list — stock up anytime; admins manage items', '公司共用庫存 — 全員可補貨，管理員管理項目')}
+            {bi(
+              'Product inventory for outer boxes and supplies, plus the company-wide stock list',
+              '物流外箱與物料的產品庫存，以及公司共用庫存列表',
+            )}
           </p>
         </div>
         <div className="page-actions">
@@ -361,6 +365,8 @@ export default function StocksPage() {
           {error}
         </div>
       )}
+
+      <StocksProductInventory />
 
       {showAdd && isAdmin && (
         <div className="mb-6 bg-white rounded-xl border border-gray-200 p-6">

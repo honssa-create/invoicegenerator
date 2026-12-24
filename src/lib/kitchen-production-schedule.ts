@@ -57,6 +57,8 @@ export interface ProductionScheduleRow {
   flavor: ProductionScheduleFlavor;
   product: string;
   stock: number;
+  /** 回禮樽: kitchen-prep 回禮 completions saved to `kitchen_finished.wedding_quantity`. */
+  returnGift: number;
   demand: number;
   shortfall: number;
   sessions: number | null;
@@ -514,6 +516,7 @@ export function computeKitchenProductionSchedule(
   today: string = localDateYmd(),
   grossBySlot?: ProductionScheduleSlotTotals,
   giftBoxBottlesBySlot?: ProductionScheduleSlotTotals,
+  weddingBySlot?: ProductionScheduleSlotTotals,
 ): ProductionScheduleSummary {
   const rows: ProductionScheduleRow[] = PRODUCTION_SCHEDULE_SLOTS.map((slot) => {
     const gross = Math.max(
@@ -524,6 +527,7 @@ export function computeKitchenProductionSchedule(
     const loose = Math.max(0, Math.floor(stockBySlot[slot.id] || 0));
     const demand = Math.max(0, Math.floor(demandBySlot[slot.id] || 0));
     const stock = loose;
+    const returnGift = Math.max(0, Math.floor(weddingBySlot?.[slot.id] || 0));
     const shortfall = Math.max(0, gross - gift - loose);
     const sessions =
       slot.capacity === '75g' && slot.sessionBottles
@@ -536,6 +540,7 @@ export function computeKitchenProductionSchedule(
       flavor: slot.flavor,
       product: slot.label,
       stock,
+      returnGift,
       demand,
       shortfall,
       sessions,
@@ -583,6 +588,28 @@ export function stockFromFinishedRows(
         out[slot.id] = Math.max(0, Math.floor(row.quantity || 0));
       }
     }
+  }
+  return out;
+}
+
+/**
+ * Read 回禮樽 (`wedding_quantity`) by schedule slot.
+ * Kitchen-prep 回禮訂單 completions save yield here; Daily / Restock save to 庫存樽 (`quantity`).
+ * Uses the same SKU → product mapping as 瑕疵品: 75g 薄 and 75g 厚 both land on the 75g row.
+ * Display only — does not change 庫存, 尚欠, or 所需轉數.
+ */
+export function weddingStockFromFinishedRows(
+  rows: Array<{ sku: string; weddingQuantity?: number }>,
+): ProductionScheduleSlotTotals {
+  const out = emptySlotTotals();
+  for (const row of rows) {
+    const label = scheduleProductLabelForFinishedSku(row.sku);
+    if (!label) continue;
+    const slot = PRODUCTION_SCHEDULE_SLOTS.find((s) => s.label === label);
+    if (!slot) continue;
+    const qty = Math.max(0, Math.floor(Number(row.weddingQuantity) || 0));
+    if (qty <= 0) continue;
+    out[slot.id] += qty;
   }
   return out;
 }

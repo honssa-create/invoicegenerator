@@ -15,6 +15,10 @@ import {
   shippingBoxDisplayLabel,
   type NestieeShippingBoxId,
 } from './nestiee-order-demand';
+import {
+  deriveInventoryProductCategory,
+  inventoryCategoryRank,
+} from './inventory-product-category';
 
 export type ShippingBoxStockSource = {
   boxId: string;
@@ -41,6 +45,8 @@ export type CustomInventoryProduct = {
   name: string;
   quantity: number;
   needed: number;
+  /** Optional stored category. Empty values are derived from the product name. */
+  category?: string | null;
 };
 
 export type InventoryImportSkipReason = 'blank_stock' | 'invalid_stock' | 'invalid_need' | 'invalid_name';
@@ -95,13 +101,19 @@ export const SHIPPING_BOX_EXPORT_HEADERS = [
   'Product id',
 ] as const;
 
-const HEADER_ALIASES: Record<'id' | 'type' | 'stock' | 'need' | 'shortfall', string[]> = {
+const HEADER_ALIASES: Record<'id' | 'type' | 'stock' | 'need' | 'shortfall' | 'category', string[]> = {
   shortfall: ['shortfall', '尚欠'],
   stock: ['stock', '庫存', 'quantity', 'qty', '數量'],
   need: ['need', '需要'],
   id: ['productid', 'boxid', '產品id', '箱型id', '箱id'],
   type: ['producttype', 'boxtype', '產品類型', '箱型', 'product', '產品', '類型'],
+  category: ['category', '類別', '分類'],
 };
+
+export const INVENTORY_EXPORT_HEADERS = [
+  ...SHIPPING_BOX_EXPORT_HEADERS,
+  'Category 類別',
+] as const;
 
 const MAX_PRODUCT_NAME = 80;
 
@@ -144,6 +156,7 @@ export type InventoryTableRow = {
   needed: number;
   shortfall: number;
   needSource: 'orders' | 'manual';
+  category: string;
 };
 
 function customInventoryRows(products: CustomInventoryProduct[]): InventoryTableRow[] {
@@ -157,6 +170,10 @@ function customInventoryRows(products: CustomInventoryProduct[]): InventoryTable
       needed: product.needed,
       shortfall: shippingBoxShortfall(product.quantity, product.needed),
       needSource: 'manual' as const,
+      category: deriveInventoryProductCategory(product.name, {
+        kind: 'custom',
+        storedCategory: product.category,
+      }),
     }));
 }
 
@@ -172,14 +189,19 @@ export function inventoryTableRows(
     needed: row.needed,
     shortfall: row.shortfall,
     needSource: 'orders' as const,
+    category: deriveInventoryProductCategory(row.label, { kind: 'shipping_box' }),
   }));
-  return [...shipping, ...customInventoryRows(products)];
+  return [...shipping, ...customInventoryRows(products)].sort((a, b) => {
+    const rank = inventoryCategoryRank(a.category) - inventoryCategoryRank(b.category);
+    if (rank !== 0) return rank;
+    return a.category.localeCompare(b.category, 'zh-Hant');
+  });
 }
 
 export function inventorySheetAoA(rows: InventoryTableRow[]): (string | number)[][] {
   return [
-    [...SHIPPING_BOX_EXPORT_HEADERS],
-    ...rows.map((row) => [row.label, row.stock, row.needed, row.shortfall, row.key]),
+    [...INVENTORY_EXPORT_HEADERS],
+    ...rows.map((row) => [row.label, row.stock, row.needed, row.shortfall, row.key, row.category]),
   ];
 }
 
@@ -201,7 +223,7 @@ function classifyHeaderCell(value: unknown): HeaderKind | 'cap' | null {
   const token = normalizeShippingBoxToken(cellText(value));
   if (!token) return null;
   if (token === '上限' || token.startsWith('上限')) return 'cap';
-  for (const kind of ['shortfall', 'stock', 'need', 'id', 'type'] as const) {
+  for (const kind of ['shortfall', 'stock', 'need', 'id', 'category', 'type'] as const) {
     if (HEADER_ALIASES[kind].some((alias) => token === alias || token.startsWith(alias))) {
       return kind;
     }

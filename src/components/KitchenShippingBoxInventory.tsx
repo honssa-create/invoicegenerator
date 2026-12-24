@@ -1,8 +1,9 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { Fragment, useMemo, useRef, useState } from 'react';
 import { BTN, bi } from '@/lib/ui-labels';
 import type { InventoryProductRow, KitchenState, ShippingBoxRow } from '@/lib/kitchen';
+import { groupInventoryRowsByCategory } from '@/lib/inventory-product-category';
 import {
   inventorySheetAoA,
   inventoryTableRows,
@@ -88,7 +89,9 @@ export default function KitchenShippingBoxInventory({
   const [newName, setNewName] = useState('');
   const [newStock, setNewStock] = useState('0');
   const [newNeed, setNewNeed] = useState('0');
-  const rows = inventoryTableRows(boxes, products);
+  const rows = useMemo(() => inventoryTableRows(boxes, products), [boxes, products]);
+  const groups = useMemo(() => groupInventoryRowsByCategory(rows), [rows]);
+  const columnCount = isAdmin ? 5 : 4;
 
   const exportTable = async (kind: 'xlsx' | 'csv') => {
     try {
@@ -202,8 +205,8 @@ export default function KitchenShippingBoxInventory({
           <h3 className="font-semibold text-gray-900">{bi('Product inventory', '產品庫存')}</h3>
           <p className="text-xs text-gray-500 mt-1 max-w-3xl">
             {bi(
-              'Shipping boxes take Need from processing Nestiee orders. Other products have no order demand, so their Need is the number you enter (0 if blank). Shortfall = max(Need − Stock, 0). A file can add new product types. Products missing from the file are kept.',
-              '物流外箱的「需要」來自處理中燕窩訂單。其他產品沒有訂單需求，需要是你填的數字（空白當作 0）。尚欠 = max(需要 − 庫存, 0)。檔案可以新增產品類型。檔案沒有的產品會保留，不會刪除。',
+              'Rows are grouped by category, such as 紙箱 and 紗袋. Shipping boxes take Need from processing Nestiee orders. Other products have no order demand, so their Need is the number you enter (0 if blank). Shortfall = max(Need − Stock, 0). A file can add new product types. Products missing from the file are kept.',
+              '列表按類別分組，例如紙箱一類、紗袋一類。物流外箱的「需要」來自處理中燕窩訂單。其他產品沒有訂單需求，需要是你填的數字（空白當作 0）。尚欠 = max(需要 − 庫存, 0)。檔案可以新增產品類型。檔案沒有的產品會保留，不會刪除。',
             )}
           </p>
         </div>
@@ -302,49 +305,62 @@ export default function KitchenShippingBoxInventory({
             </tr>
           </thead>
           <tbody>
-            {rows.map((row) => (
-              <tr key={`${row.kind}-${row.key}`} className="border-b border-gray-50">
-                <td className="py-2 pr-3 text-gray-900">{row.label}</td>
-                <td className="py-2 pr-3 text-right font-medium tabular-nums">{row.stock}</td>
-                <td className="py-2 pr-3 text-right tabular-nums">{row.needed}</td>
-                <td className={`py-2 pr-3 text-right tabular-nums ${shortfallClass(row.shortfall)}`}>
-                  {row.shortfall}
-                </td>
-                {isAdmin && (
-                  <td className="py-2 text-right">
-                    {row.kind === 'shipping_box' ? (
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() =>
-                          onAdjust({
-                            boxId: row.key,
-                            label: row.label,
-                            quantity: row.stock,
-                            needed: row.needed,
-                          })
-                        }
-                        className="text-xs text-brand-600 hover:underline disabled:opacity-40"
-                      >
-                        設定
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => {
-                          setNewName(row.label);
-                          setNewStock(String(row.stock));
-                          setNewNeed(String(row.needed));
-                        }}
-                        className="text-xs text-brand-600 hover:underline disabled:opacity-40"
-                      >
-                        設定
-                      </button>
-                    )}
+            {groups.map((group) => (
+              <Fragment key={group.category}>
+                <tr className="bg-gray-50 border-b border-gray-100">
+                  <td
+                    colSpan={columnCount}
+                    className="py-2 pr-3 text-xs font-semibold tracking-wide text-gray-700"
+                  >
+                    {group.category}
+                    <span className="ml-2 font-normal text-gray-400">{group.rows.length}</span>
                   </td>
-                )}
-              </tr>
+                </tr>
+                {group.rows.map((row) => (
+                  <tr key={`${row.kind}-${row.key}`} className="border-b border-gray-50">
+                    <td className="py-2 pr-3 text-gray-900">{row.label}</td>
+                    <td className="py-2 pr-3 text-right font-medium tabular-nums">{row.stock}</td>
+                    <td className="py-2 pr-3 text-right tabular-nums">{row.needed}</td>
+                    <td className={`py-2 pr-3 text-right tabular-nums ${shortfallClass(row.shortfall)}`}>
+                      {row.shortfall}
+                    </td>
+                    {isAdmin && (
+                      <td className="py-2 text-right">
+                        {row.kind === 'shipping_box' ? (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              onAdjust({
+                                boxId: row.key,
+                                label: row.label,
+                                quantity: row.stock,
+                                needed: row.needed,
+                              })
+                            }
+                            className="text-xs text-brand-600 hover:underline disabled:opacity-40"
+                          >
+                            設定
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => {
+                              setNewName(row.label);
+                              setNewStock(String(row.stock));
+                              setNewNeed(String(row.needed));
+                            }}
+                            className="text-xs text-brand-600 hover:underline disabled:opacity-40"
+                          >
+                            設定
+                          </button>
+                        )}
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </Fragment>
             ))}
           </tbody>
         </table>

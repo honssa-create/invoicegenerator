@@ -1,10 +1,12 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { useAuth } from '@/components/AuthProvider';
 import { TITLE, bi } from '@/lib/ui-labels';
 import {
   ALL_DAYS_VALUE,
   DEFAULT_SCHEDULE_COLUMN_WIDTHS,
+  canShowScheduleUpload,
   defaultScheduleWindow,
   defaultWindowBodyIndexes,
   filterScheduleRows,
@@ -62,7 +64,9 @@ function cellStyle(cell: ScheduleCell | undefined, width: number): CSSProperties
 }
 
 export default function PartTimeScheduleView() {
+  const { user } = useAuth();
   const [data, setData] = useState<ScheduleResponse | null>(null);
+  const [canUpload, setCanUpload] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [query, setQuery] = useState('');
@@ -88,8 +92,10 @@ export default function PartTimeScheduleView() {
     }
     const res = await fetch(`/api/part-time-schedule${params.toString() ? `?${params}` : ''}`);
     const body = (await res.json().catch(() => ({}))) as ScheduleResponse;
+    if (typeof body.canUpload === 'boolean') setCanUpload(body.canUpload);
     if (!res.ok) throw new Error(body.error || '無法載入燉製排程');
     setData(body);
+    setCanUpload(Boolean(body.canUpload));
   }, []);
 
   useEffect(() => {
@@ -222,6 +228,7 @@ export default function PartTimeScheduleView() {
       const body = (await res.json().catch(() => ({}))) as ScheduleResponse;
       if (!res.ok) throw new Error(body.error || '無法儲存副本');
       setData(body);
+      setCanUpload(true);
       setViewingSnapshot(false);
       setSnapshotDate('');
       setSnapshotSlot('');
@@ -240,6 +247,7 @@ export default function PartTimeScheduleView() {
 
   const sheetTable = grid?.sheet?.table;
   const merges = grid?.sheet?.merges ?? [];
+  const showUpload = canShowScheduleUpload({ role: user?.role, canUpload: canUpload || data?.canUpload });
 
   return (
     <div>
@@ -377,7 +385,7 @@ export default function PartTimeScheduleView() {
         )}
       </p>
 
-      {data?.canUpload && (
+      {showUpload && (
         <div className="mb-4 rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
           <p className="mb-2 text-sm text-gray-700">
             {bi(

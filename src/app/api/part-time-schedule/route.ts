@@ -40,19 +40,20 @@ export async function GET(request: Request) {
   if (session instanceof NextResponse) return session;
 
   const ownerId = await resolveDataOwnerId(session);
+  const canUpload = session.role === 'admin';
   const url = new URL(request.url);
   const snapshotId = Number(url.searchParams.get('id') || '');
   const snapshotDate = url.searchParams.get('date')?.trim() || '';
   const slotParam = url.searchParams.get('slot')?.trim() || '';
+  let snapshots: Awaited<ReturnType<typeof listScheduleSnapshots>> = [];
 
   try {
-    const snapshots = await listScheduleSnapshots(ownerId);
-    const canUpload = session.role === 'admin';
+    snapshots = await listScheduleSnapshots(ownerId);
 
     if (Number.isInteger(snapshotId) && snapshotId > 0) {
       const snapshot = await getScheduleSnapshotById(ownerId, snapshotId);
       if (!snapshot) {
-        return NextResponse.json({ error: '找不到這份已儲存副本' }, { status: 404 });
+        return NextResponse.json({ error: '找不到這份已儲存副本', canUpload, snapshots }, { status: 404 });
       }
       return NextResponse.json({
         source: 'snapshot',
@@ -66,11 +67,11 @@ export async function GET(request: Request) {
 
     if (snapshotDate || slotParam) {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(snapshotDate) || !isSnapshotSlot(slotParam)) {
-        return NextResponse.json({ error: '請選擇日期及 10:00 或 17:00 副本' }, { status: 400 });
+        return NextResponse.json({ error: '請選擇日期及 10:00 或 17:00 副本', canUpload, snapshots }, { status: 400 });
       }
       const snapshot = await getScheduleSnapshot(ownerId, snapshotDate, slotParam);
       if (!snapshot) {
-        return NextResponse.json({ error: '找不到這份已儲存副本' }, { status: 404 });
+        return NextResponse.json({ error: '找不到這份已儲存副本', canUpload, snapshots }, { status: 404 });
       }
       return NextResponse.json({
         source: 'snapshot',
@@ -94,7 +95,18 @@ export async function GET(request: Request) {
   } catch (err) {
     const status = err instanceof ScheduleSheetError ? err.status : 500;
     const message = err instanceof Error ? err.message : '無法載入燉製排程';
-    return NextResponse.json({ error: message }, { status });
+    return NextResponse.json(
+      {
+        error: message,
+        canUpload,
+        snapshots,
+        source: null,
+        liveError: message,
+        snapshot: null,
+        grid: null,
+      },
+      { status },
+    );
   }
 }
 

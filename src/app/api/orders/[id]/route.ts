@@ -8,7 +8,7 @@ import { getDataOwnerId } from '@/lib/org-server';
 import { trashOrder } from '@/lib/trash';
 import { isWeddingGiftOrderType, orderDueDateColumnFromFields, orderTypeFromFields, pruneStaleOrderFields } from '@/lib/orders';
 import { ensurePrepFromWeddingOrder } from '@/lib/kitchen-prep-server';
-import { tryAllocateKitchenOnShipTransition } from '@/lib/kitchen-server';
+import { tryAllocateKitchenOnShipTransition, tryDeductWeddingReturnOnPacked } from '@/lib/kitchen-server';
 import { CONFLICT_MESSAGE, timestampsMatch } from '@/lib/concurrency';
 import { trySyncCustomerFromOrderRecord } from '@/lib/customer-server';
 import { cleanupReplacedOrderPaymentReceipts } from '@/lib/stored-file-cleanup';
@@ -162,6 +162,29 @@ export async function PATCH(request: Request, { params }: { params: { id: string
           );
         }
         if (alloc.ok && alloc.allocated && alloc.summary) kitchenAllocatedSummary = alloc.summary;
+      }
+      const packed = await tryDeductWeddingReturnOnPacked(
+        ownerId,
+        session.userId,
+        Number(params.id),
+        core.status,
+      );
+      if (packed.deducted && packed.summary) {
+        await logActivity(
+          params.id,
+          session.userId,
+          'activity',
+          session.name,
+          'deducted 婚禮回禮 stock at 包裝完成',
+        );
+      } else if (packed.skipped === 'quantity-unknown') {
+        await logActivity(
+          params.id,
+          session.userId,
+          'activity',
+          session.name,
+          '婚禮回禮 包裝完成: bottle quantity unknown, stock not deducted',
+        );
       }
     }
 

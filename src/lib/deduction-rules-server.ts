@@ -60,15 +60,32 @@ export async function listDeductionRules(userId: number): Promise<DeductionRule[
 export async function ensureKitchenDeductionRules(userId: number): Promise<void> {
   const key = seedKey(userId);
   const existing = await db.prepare('SELECT key FROM app_migrations WHERE key = ?').get(key);
-  if (existing) return;
-  await db.transaction(async () => {
-    const again = await db.prepare('SELECT key FROM app_migrations WHERE key = ?').get(key);
-    if (again) return;
-    for (const rule of SEEDED_DEDUCTION_RULES) {
-      await insertRule(userId, rule);
-    }
-    await db.prepare('INSERT INTO app_migrations (key) VALUES (?) ON CONFLICT DO NOTHING').run(key);
-  });
+  if (!existing) {
+    await db.transaction(async () => {
+      const again = await db.prepare('SELECT key FROM app_migrations WHERE key = ?').get(key);
+      if (again) return;
+      for (const rule of SEEDED_DEDUCTION_RULES) {
+        await insertRule(userId, rule);
+      }
+      await db.prepare('INSERT INTO app_migrations (key) VALUES (?) ON CONFLICT DO NOTHING').run(key);
+    });
+  }
+  await disableWeddingFinishedShipRulesOnce(userId);
+}
+
+/** Wedding ship must not deduct 成品樽. Deactivate the old seeded rule once. */
+async function disableWeddingFinishedShipRulesOnce(userId: number): Promise<void> {
+  const key = `kitchen_wedding_ship_finished_off_v1:${userId}`;
+  const done = await db.prepare('SELECT key FROM app_migrations WHERE key = ?').get(key);
+  if (done) return;
+  await db
+    .prepare(
+      `UPDATE kitchen_deduction_rules
+       SET active = 0, updated_at = to_char(NOW() AT TIME ZONE 'Asia/Hong_Kong', 'YYYY-MM-DD HH24:MI:SS')
+       WHERE user_id = ? AND order_type = ? AND trigger = 'on_ship' AND material_kind = 'finished'`,
+    )
+    .run(userId, '燕窩回禮燉製');
+  await db.prepare('INSERT INTO app_migrations (key) VALUES (?) ON CONFLICT DO NOTHING').run(key);
 }
 
 async function insertRule(userId: number, input: DeductionRuleInput): Promise<DeductionRule> {

@@ -43,7 +43,7 @@ import { recordWooShipChanges } from './ship-dashboards-server';
 import { getOrder } from './order-server';
 import { trySyncCustomerFromOrderRecord } from './customer-server';
 import { getWooStoreConfigs } from './woocommerce';
-import { tryAllocateKitchenOnShipTransition } from './kitchen-server';
+import { tryAllocateKitchenOnShipTransition, tryDeductWeddingReturnOnPacked } from './kitchen-server';
 import { logActivity } from './activity';
 
 export interface HubOrderUpsertInput {
@@ -119,6 +119,35 @@ async function findOrCreateCustomer(
 async function syncCustomerAfterHubOrder(userId: number, orderId: number): Promise<void> {
   const order = await getOrder(orderId, userId);
   if (order) await trySyncCustomerFromOrderRecord(userId, order);
+}
+
+async function applyHubWeddingPackedDeduction(
+  userId: number,
+  orderId: number,
+  status: string,
+): Promise<void> {
+  const result = await tryDeductWeddingReturnOnPacked(userId, userId, orderId, status);
+  if (result.deducted) {
+    await logActivity(
+      'order',
+      orderId,
+      userId,
+      'activity',
+      'System',
+      'deducted 婚禮回禮 stock at 包裝完成 (ClickUp sync)',
+    );
+    return;
+  }
+  if (result.skipped === 'quantity-unknown') {
+    await logActivity(
+      'order',
+      orderId,
+      userId,
+      'activity',
+      'System',
+      '婚禮回禮 包裝完成: bottle quantity unknown, stock not deducted',
+    );
+  }
 }
 
 async function applyHubShipKitchenAllocation(
@@ -516,6 +545,7 @@ export async function upsertHubOrder(
       status: input.status,
       fields,
     });
+    await applyHubWeddingPackedDeduction(userId, existing.id, input.status);
     return {
       id: existing.id,
       inserted: false,
@@ -575,6 +605,7 @@ export async function upsertHubOrder(
     status: input.status,
     fields,
   });
+  await applyHubWeddingPackedDeduction(userId, orderId, input.status);
 
   return {
     id: orderId,

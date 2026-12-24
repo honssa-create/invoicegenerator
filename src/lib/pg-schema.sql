@@ -266,6 +266,7 @@ CREATE TABLE IF NOT EXISTS kitchen_finished (
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   sku TEXT NOT NULL,
   quantity INTEGER NOT NULL DEFAULT 0,
+  wedding_quantity INTEGER NOT NULL DEFAULT 0,
   UNIQUE (user_id, sku)
 );
 

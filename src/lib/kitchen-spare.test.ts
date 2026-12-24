@@ -54,10 +54,19 @@ describe.skipIf(!hasDb)('recordSpareTaken', () => {
       .prepare('SELECT COALESCE(SUM(quantity), 0)::int AS qty FROM kitchen_gift_boxes WHERE user_id = ?')
       .get(ownerId)) as { qty: number };
 
-    const short = await recordSpareTaken(ownerId, ownerId, { lines: [{ sku, qty: 99 }] });
+    const missingOrder = await recordSpareTaken(ownerId, ownerId, { lines: [{ sku, qty: 1 }] });
+    expect(missingOrder.error).toMatch(/訂單號碼/);
+
+    const short = await recordSpareTaken(ownerId, ownerId, {
+      lines: [{ sku, qty: 99 }],
+      orderNumber: 'W-SPARE-1',
+    });
     expect(short.error).toMatch(/成品不足/);
 
-    const result = await recordSpareTaken(ownerId, ownerId, { lines: [{ sku, qty: 3 }] });
+    const result = await recordSpareTaken(ownerId, ownerId, {
+      lines: [{ sku, qty: 3 }],
+      orderNumber: 'W-SPARE-1',
+    });
     expect(result.error).toBeUndefined();
     const finished = result.state?.finished.find((row) => row.sku === sku);
     expect(finished?.quantity).toBe(7);
@@ -76,5 +85,6 @@ describe.skipIf(!hasDb)('recordSpareTaken', () => {
       .get(ownerId)) as { action: string; details_json: string } | undefined;
     expect(movement?.action).toBe('take_spare');
     expect(movement?.details_json).toContain('25g 桂花');
+    expect(movement?.details_json).toContain('W-SPARE-1');
   });
 });

@@ -10,6 +10,7 @@ import {
   isOrderShipped,
   orderStatusFamily,
   statusesForOrderType,
+  weddingStatusReachedPacked,
 } from './orders';
 
 describe('回禮 order statuses', () => {
@@ -42,5 +43,12 @@ describe('回禮 order statuses', () => {
     expect(isOrderShipped({ status: '已封箱待寄出', fields })).toBe(false);
     expect(isOrderShipped({ status: '已燉製 (HING - 2.5星期前)', fields })).toBe(false);
     expect(isOrderShipped({ status: 'OPEN', fields })).toBe(false);
+  });
+
+  it('treats 包裝完成 and later packing statuses as packed, but not 特別情況', () => {
+    expect(weddingStatusReachedPacked('包裝完成 (WINNIE - 2星期前)')).toBe(true);
+    expect(weddingStatusReachedPacked('已封箱待寄出')).toBe(true);
+    expect(weddingStatusReachedPacked('已燉製 (HING - 2.5星期前)')).toBe(false);
+    expect(weddingStatusReachedPacked('特別情況')).toBe(false);
   });
 });

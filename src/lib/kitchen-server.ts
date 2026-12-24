@@ -45,6 +45,7 @@ import {
   isOrderShipped,
   mapWeddingCapacityToPrep,
   orderTypeFromFields,
+  weddingStatusReachedPacked,
 } from './orders';
 import {
   NESTIEE_AIR_COLUMN_CAP_SLOTS,
@@ -247,8 +248,8 @@ async function loadStockMaps(userId: number, catalog: KitchenCatalog): Promise<K
 
   const [finishedRows, rawRows, giftRows, shippingRows, airCapRows] = await Promise.all([
     db
-      .prepare('SELECT sku, quantity FROM kitchen_finished WHERE user_id = ?')
-      .all(userId) as Promise<{ sku: string; quantity: number }[]>,
+      .prepare('SELECT sku, quantity, wedding_quantity FROM kitchen_finished WHERE user_id = ?')
+      .all(userId) as Promise<{ sku: string; quantity: number; wedding_quantity: number }[]>,
     db
       .prepare('SELECT name, total_stock FROM kitchen_raw WHERE user_id = ?')
       .all(userId) as Promise<{ name: string; total_stock: number }[]>,
@@ -264,9 +265,16 @@ async function loadStockMaps(userId: number, catalog: KitchenCatalog): Promise<K
   ]);
 
   const finished: Record<string, number> = {};
-  for (const sku of skus) finished[sku] = 0;
+  const wedding: Record<string, number> = {};
+  for (const sku of skus) {
+    finished[sku] = 0;
+    wedding[sku] = 0;
+  }
   for (const r of finishedRows) {
-    if (skuSet.has(r.sku)) finished[r.sku] = Number(r.quantity) || 0;
+    if (skuSet.has(r.sku)) {
+      finished[r.sku] = Number(r.quantity) || 0;
+      wedding[r.sku] = Number(r.wedding_quantity) || 0;
+    }
   }
 
   const raw: Record<string, number> = {};
@@ -301,7 +309,7 @@ async function loadStockMaps(userId: number, catalog: KitchenCatalog): Promise<K
     }
   }
 
-  return { finished, raw, giftBoxes, shippingBoxes, airColumnCaps };
+  return { finished, raw, giftBoxes, shippingBoxes, airColumnCaps, wedding };
 }
 
 async function loadFulfillments(userId: number): Promise<Map<string, number>> {
@@ -539,6 +547,7 @@ function computeDemand(
 ): KitchenState['demand'] {
   const giftBoxes: Record<string, number> = {};
   const finished: Record<string, number> = {};
+  const wedding: Record<string, number> = {};
   const raw: Record<string, number> = {};
 
   for (const o of openOrders) {
@@ -556,7 +565,9 @@ function computeDemand(
         // Raw needed is driven by unfinished kitchen prep orders (see getState).
       } else if (n.needKey.startsWith('bottle:')) {
         const sku = n.needKey.slice(7);
-        finished[sku] = (finished[sku] || 0) + n.remaining;
+        if (!weddingStatusReachedPacked(o.status)) {
+          wedding[sku] = (wedding[sku] || 0) + n.remaining;
+        }
       }
     }
   }
@@ -568,7 +579,7 @@ function computeDemand(
   for (const slot of NESTIEE_AIR_COLUMN_CAP_SLOTS) {
     airColumnCaps[slot.id] = airColumnCapDemand[slot.id] || 0;
   }
-  return { giftBoxes, finished, raw, shippingBoxes, airColumnCaps };
+  return { giftBoxes, finished, wedding, raw, shippingBoxes, airColumnCaps };
 }
 
 async function loadUnfinishedPrepRawDemand(
@@ -676,6 +687,7 @@ export interface GetStateOptions {
 
 const EMPTY_STOCK: KitchenStockMaps = {
   finished: {},
+  wedding: {},
   raw: {},
   giftBoxes: {},
   shippingBoxes: {},
@@ -700,6 +712,8 @@ function buildInventoryRows(
     label: finishedSkuLabelFromCatalog(sku, catalog),
     quantity: stock.finished[sku] || 0,
     needed: demand.finished[sku] || 0,
+    weddingQuantity: stock.wedding?.[sku] || 0,
+    weddingNeeded: demand.wedding?.[sku] || 0,
   }));
 
   const raw = [...catalog.rawMaterials]
@@ -817,6 +831,7 @@ export async function getKitchenWidgetInventoryContext(
   const emptyDemand: KitchenState['demand'] = {
     giftBoxes: {},
     finished: {},
+    wedding: {},
     raw: {},
     shippingBoxes: Object.fromEntries(
       NESTIEE_SHIPPING_BOX_SLOTS.map((slot) => [slot.id, 0]),
@@ -849,6 +864,7 @@ export async function getKitchenStockSnapshot(
   const emptyDemand: KitchenState['demand'] = {
     giftBoxes: {},
     finished: {},
+    wedding: {},
     raw: {},
     shippingBoxes: Object.fromEntries(
       NESTIEE_SHIPPING_BOX_SLOTS.map((slot) => [slot.id, 0]),
@@ -1078,6 +1094,12 @@ async function applyDeltas(userId: number, deltas: MovementDeltas, catalog: Kitc
     await db
       .prepare('UPDATE kitchen_finished SET quantity = quantity + ? WHERE user_id = ? AND sku = ?')
       .run(f.delta, userId, f.sku);
+  }
+  for (const w of deltas.weddingDeltas ?? []) {
+    await ensureFinishedRow(userId, w.sku);
+    await db
+      .prepare('UPDATE kitchen_finished SET wedding_quantity = wedding_quantity + ? WHERE user_id = ? AND sku = ?')
+      .run(w.delta, userId, w.sku);
   }
   for (const r of deltas.rawDeltas) {
     const def = catalog.rawMaterials.find((m) => m.name === r.name);
@@ -1316,7 +1338,7 @@ export async function makeReturnGift(
       : needs.map((n) => ({ needKey: n.needKey, qty: n.remaining }));
 
   const stock = await loadStockMaps(ownerId, catalog);
-  const finishedDeltas: MovementDeltas['finishedDeltas'] = [];
+  const weddingDeltas: NonNullable<MovementDeltas['weddingDeltas']> = [];
   const fulRows: MovementDeltas['fulfillments'] = [];
 
   for (const line of requested) {
@@ -1328,14 +1350,15 @@ export async function makeReturnGift(
       return { error: `${skuLabel(n.needKey.slice(7), catalog)} 超過剩餘需要（最多 ${n.remaining}）` };
     }
     const sku = n.needKey.slice(7);
-    if ((stock.finished[sku] || 0) < qty) {
+    if ((stock.wedding?.[sku] || 0) < qty) {
       return {
-        error: `成品不足：${skuLabel(sku, catalog)}（需要 ${qty}，現有 ${stock.finished[sku] || 0}）`,
+        error: `婚禮回禮不足：${skuLabel(sku, catalog)}（需要 ${qty}，現有 ${stock.wedding?.[sku] || 0}）`,
       };
     }
-    finishedDeltas.push({ sku, delta: -qty });
+    weddingDeltas.push({ sku, delta: -qty });
     fulRows.push({ orderId, needKey: n.needKey, qty });
-    stock.finished[sku] = (stock.finished[sku] || 0) - qty;
+    stock.wedding = stock.wedding || {};
+    stock.wedding[sku] = (stock.wedding[sku] || 0) - qty;
   }
 
   if (fulRows.length === 0) return { error: '請至少製作 1 樽' };
@@ -1347,7 +1370,8 @@ export async function makeReturnGift(
 
   const deltas: MovementDeltas = {
     giftBoxDeltas: [],
-    finishedDeltas,
+    finishedDeltas: [],
+    weddingDeltas,
     rawDeltas: [],
     fulfillments: fulRows,
   };
@@ -1410,6 +1434,8 @@ export async function tryAllocateRemainingForOrder(
 
   const fields = orderFieldsFromRow(order);
   const ot = orderTypeFromFields(fields) || '';
+  // 回禮 ship no longer deducts 成品樽. Wedding bottles leave 婚禮回禮 at 包裝完成.
+  if (ot === WEDDING_GIFT_ORDER_TYPE) return { ok: true, allocated: false };
   const fulfillments = await loadFulfillments(ownerId);
   await ensureKitchenDeductionRules(ownerId);
   const rules = (await listDeductionRules(ownerId)).filter(
@@ -1683,21 +1709,49 @@ export async function restockRaw(
  * End-of-shift 備品數量: deduct spare bottles Winnie took from 成品樽 stock.
  * Does not pack gift boxes and does not change gift-box counts.
  */
+async function findOrderForSpareNumber(
+  orderNumber: string,
+): Promise<{ id: number; label: string } | null> {
+  const key = orderNumber.trim();
+  if (!key) return null;
+  const row = (await db
+    .prepare(
+      `SELECT id, po_number, reference_number, original_order_id
+       FROM orders
+       WHERE TRIM(COALESCE(po_number, '')) = ?
+          OR TRIM(COALESCE(reference_number, '')) = ?
+          OR TRIM(COALESCE(original_order_id, '')) = ?
+       ORDER BY id DESC
+       LIMIT 1`,
+    )
+    .get(key, key, key)) as
+    | { id: number; po_number: string | null; reference_number: string | null; original_order_id: string | null }
+    | undefined;
+  if (!row) return null;
+  return {
+    id: row.id,
+    label: row.po_number?.trim() || row.original_order_id?.trim() || row.reference_number?.trim() || key,
+  };
+}
+
 export async function recordSpareTaken(
   ownerId: number,
   actorId: number,
-  input: { lines?: unknown },
+  input: { lines?: unknown; orderNumber?: unknown },
   opts?: { isAdmin?: boolean },
 ): Promise<{ error?: string; state?: KitchenState }> {
   const bundle = await loadKitchenCatalog(ownerId);
   const { catalog } = bundle;
   await ensureSeed(ownerId, catalog);
+  const orderNumber = String(input.orderNumber || '').trim();
+  if (!orderNumber) return { error: '請輸入訂單號碼' };
   const parsed = parseSpareTakenLines(input.lines, finishedSkusFromCatalog(catalog));
   if (parsed.error) return { error: parsed.error };
+  const matched = await findOrderForSpareNumber(orderNumber);
 
   const stock = await loadStockMaps(ownerId, catalog);
   const finishedDeltas: MovementDeltas['finishedDeltas'] = [];
-  const summaryParts: string[] = [];
+  const summaryParts: string[] = [`訂單 ${matched?.label || orderNumber}`];
   for (const line of parsed.lines) {
     const have = stock.finished[line.sku] || 0;
     if (have < line.qty) {
@@ -1723,8 +1777,8 @@ export async function recordSpareTaken(
       ownerId,
       actorId,
       'take_spare',
-      { summary: summaryParts.join('\n'), deltas },
-      null,
+      { summary: summaryParts.join('\n'), deltas, orderNumber: matched?.label || orderNumber },
+      matched?.id ?? null,
     );
   });
 
@@ -1734,6 +1788,76 @@ export async function recordSpareTaken(
       catalogBundle: bundle,
     }),
   };
+}
+
+const WEDDING_PACKED_FULFILL_KEY = 'wedding_packed';
+
+/**
+ * Deduct 回禮 bottle qty from 婚禮回禮 once the order reaches 包裝完成.
+ * Uses actual flavor qty when set, otherwise client qty, and the order bottle capacity.
+ * Missing capacity or zero qty is skipped — no guessed deduction.
+ */
+export async function tryDeductWeddingReturnOnPacked(
+  ownerId: number,
+  actorId: number,
+  orderId: number,
+  status: string,
+): Promise<{ deducted: boolean; skipped?: string; summary?: string }> {
+  if (!weddingStatusReachedPacked(status)) return { deducted: false, skipped: 'status' };
+  const kitchenOwnerId = await resolveKitchenOwnerUserId();
+  const { catalog } = await loadKitchenCatalog(kitchenOwnerId);
+  await ensureSeed(kitchenOwnerId, catalog);
+
+  const order = (await db
+    .prepare('SELECT id, po_number, order_type, fields_json, status FROM orders WHERE id = ?')
+    .get(orderId)) as (OrderRow & { status: string | null }) | undefined;
+  if (!order) return { deducted: false, skipped: 'missing-order' };
+  const fields = orderFieldsFromRow(order);
+  if (orderTypeFromFields(fields) !== WEDDING_GIFT_ORDER_TYPE) {
+    return { deducted: false, skipped: 'not-wedding' };
+  }
+
+  const fulfillments = await loadFulfillments(kitchenOwnerId);
+  if ((fulfillments.get(`${orderId}::${WEDDING_PACKED_FULFILL_KEY}`) || 0) > 0) {
+    return { deducted: false, skipped: 'already-deducted' };
+  }
+
+  const needs = returnGiftNeeds(order, fields, new Map(), catalog);
+  if (needs.length === 0) {
+    return { deducted: false, skipped: 'quantity-unknown' };
+  }
+
+  const weddingDeltas = needs.map((need) => ({
+    sku: need.needKey.slice('bottle:'.length),
+    delta: -need.required,
+  }));
+  const summary = [
+    `PO# ${order.po_number || orderId}`,
+    '婚禮回禮 包裝完成',
+    ...needs.map((need) => `−${skuLabel(need.needKey.slice(7), catalog)} ${need.required}`),
+  ].join('\n');
+  const deltas: MovementDeltas = {
+    giftBoxDeltas: [],
+    finishedDeltas: [],
+    weddingDeltas,
+    rawDeltas: [],
+    fulfillments: [
+      { orderId, needKey: WEDDING_PACKED_FULFILL_KEY, qty: 1 },
+      ...needs.map((need) => ({ orderId, needKey: need.needKey, qty: need.required })),
+    ],
+  };
+
+  await db.transaction(async () => {
+    await applyDeltas(kitchenOwnerId, deltas, catalog);
+    await insertMovement(
+      kitchenOwnerId,
+      actorId,
+      'wedding_packed',
+      { summary, deltas },
+      orderId,
+    );
+  });
+  return { deducted: true, summary };
 }
 
 /** Admin: set absolute stock for raw / finished / gift box / shipping box. */
@@ -2063,6 +2187,8 @@ export async function addFinishedFromStewing(
     prepOrderId?: number;
     prepOrderCode?: string;
     remarks?: string | null;
+    /** wedding prep yield goes to 婚禮回禮; daily/restock stay on 成品樽. */
+    stockBucket?: 'finished' | 'wedding';
   }
 ): Promise<{ error?: string }> {
   const { catalog } = await loadKitchenCatalog(ownerId);
@@ -2070,18 +2196,22 @@ export async function addFinishedFromStewing(
   const allowedSku = new Set(finishedSkusFromCatalog(catalog));
   const allowedRaw = new Set(catalog.rawMaterials.map((m) => m.name));
   const finishedDeltas: MovementDeltas['finishedDeltas'] = [];
+  const weddingDeltas: NonNullable<MovementDeltas['weddingDeltas']> = [];
   const rawDeltas: MovementDeltas['rawDeltas'] = [];
   const summaryParts: string[] = [];
+  const toWedding = input.stockBucket === 'wedding';
 
   if (input.prepOrderCode?.trim()) {
     summaryParts.push(input.prepOrderCode.trim());
   }
+  if (toWedding) summaryParts.push('婚禮回禮');
 
   for (const d of input.finishedDeltas || []) {
     if (!allowedSku.has(d.sku)) return { error: `Unknown finished SKU: ${d.sku}` };
     const qty = Math.round(Number(d.qty));
     if (!Number.isFinite(qty) || qty <= 0) continue;
-    finishedDeltas.push({ sku: d.sku, delta: qty });
+    if (toWedding) weddingDeltas.push({ sku: d.sku, delta: qty });
+    else finishedDeltas.push({ sku: d.sku, delta: qty });
     summaryParts.push(`+${qty} ${skuLabel(d.sku, catalog)}`);
   }
 
@@ -2097,7 +2227,7 @@ export async function addFinishedFromStewing(
     summaryParts.push(`-${formatRawQty(rounded, unit)}${unit === 'g' ? 'g' : unit} ${d.name}`);
   }
 
-  if (finishedDeltas.length === 0 && rawDeltas.length === 0) {
+  if (finishedDeltas.length === 0 && weddingDeltas.length === 0 && rawDeltas.length === 0) {
     return { error: 'No finished bottle or raw quantities to apply' };
   }
 
@@ -2108,6 +2238,7 @@ export async function addFinishedFromStewing(
   const deltas: MovementDeltas = {
     giftBoxDeltas: [],
     finishedDeltas,
+    weddingDeltas,
     rawDeltas,
     fulfillments: [],
   };

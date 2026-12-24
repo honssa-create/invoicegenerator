@@ -239,6 +239,7 @@ export interface StockMaps {
   finished: Record<string, number>;
   raw: Record<string, number>;
   giftBoxes: Record<string, number>;
+  wedding?: Record<string, number>;
 }
 
 export interface StockCheckLine {
@@ -306,6 +307,8 @@ export function aggregateBomDemand(lines: BomLine[]): {
 export interface MovementDeltas {
   giftBoxDeltas: { boxType: string; delta: number }[];
   finishedDeltas: { sku: string; delta: number }[];
+  /** 婚禮回禮 bottles, same SKU keys as 成品樽. Optional on older movement rows. */
+  weddingDeltas?: { sku: string; delta: number }[];
   rawDeltas: { name: string; delta: number }[];
   fulfillments: { orderId: number; needKey: string; qty: number }[];
 }
@@ -315,6 +318,7 @@ export function reverseMovementDeltas(d: MovementDeltas): MovementDeltas {
   return {
     giftBoxDeltas: d.giftBoxDeltas.map((x) => ({ ...x, delta: -x.delta })),
     finishedDeltas: d.finishedDeltas.map((x) => ({ ...x, delta: -x.delta })),
+    weddingDeltas: (d.weddingDeltas ?? []).map((x) => ({ ...x, delta: -x.delta })),
     rawDeltas: d.rawDeltas.map((x) => ({ ...x, delta: -x.delta })),
     fulfillments: d.fulfillments.map((x) => ({ ...x, qty: -x.qty })),
   };
@@ -329,6 +333,10 @@ export function wouldGoNegative(deltas: MovementDeltas, stock: StockMaps): strin
   for (const f of deltas.finishedDeltas) {
     const next = (stock.finished[f.sku] ?? 0) + f.delta;
     if (next < 0) return `成品庫存不足，無法 void：${finishedSkuLabel(f.sku)}`;
+  }
+  for (const w of deltas.weddingDeltas ?? []) {
+    const next = (stock.wedding?.[w.sku] ?? 0) + w.delta;
+    if (next < 0) return `婚禮回禮庫存不足，無法 void：${finishedSkuLabel(w.sku)}`;
   }
   for (const r of deltas.rawDeltas) {
     const next = (stock.raw[r.name] ?? 0) + r.delta;

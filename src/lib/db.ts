@@ -882,6 +882,9 @@ async function runBootDataFixes(): Promise<void> {
   await client().query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS order_type TEXT`);
   await client().query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS due_date TEXT`);
   await client().query(`ALTER TABLE kitchen_settings ADD COLUMN IF NOT EXISTS catalog_merge_version TEXT`);
+  await client().query(
+    `ALTER TABLE kitchen_finished ADD COLUMN IF NOT EXISTS wedding_quantity INTEGER NOT NULL DEFAULT 0`,
+  );
   await client().query(`
     CREATE INDEX IF NOT EXISTS idx_orders_user_kitchen_type ON orders(user_id, order_type)
     WHERE order_type IS NOT NULL

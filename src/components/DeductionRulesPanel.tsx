@@ -150,8 +150,8 @@ export default function DeductionRulesPanel({
     <div className="space-y-3">
       <p className="text-[11px] text-gray-600 leading-relaxed">
         {bi(
-          'One rule per gift box. Bottle size, flavor, and quantity are the gift-box BOM used when a box is packed. Saving the catalog writes that same list. Nestiee ship still deducts one of each ordered box and may go negative. Return-gift bottles still block when short. Outer carton size is calculated in code and is not a stored rule.',
-          '每種禮盒一條規則。瓶容量、口味同數量就係包裝禮盒時用嘅禮盒配方，儲存設定會寫入同一份資料。Nestiee 出貨仍然按訂單禮盒數量扣除，庫存可以是負數。回禮樽數不足仍然會阻止出貨。外箱尺寸由程式計算，這裡沒有可編輯的箱規則。',
+          'One rule per gift box. Bottle size, flavor, and quantity are the gift-box BOM used when a box is packed. Saving the catalog writes that same list. Nestiee ship still deducts one of each ordered box and may go negative. Wedding ship no longer deducts finished bottles; wedding bottles leave 婚禮回禮 at 包裝完成. Outer carton size is calculated in code and is not a stored rule.',
+          '每種禮盒一條規則。瓶容量、口味同數量就係包裝禮盒時用嘅禮盒配方，儲存設定會寫入同一份資料。Nestiee 出貨仍然按訂單禮盒數量扣除，庫存可以是負數。回禮出貨不再扣成品樽；回禮樽在包裝完成時扣婚禮回禮。外箱尺寸由程式計算，這裡沒有可編輯的箱規則。',
         )}
       </p>
 
@@ -313,8 +313,8 @@ export default function DeductionRulesPanel({
         <div className="font-semibold text-gray-800 text-xs">{bi('When an order deducts stock', '訂單幾時扣庫存')}</div>
         <p className="text-[11px] text-gray-500">
           {bi(
-            'Nestiee deducts the ordered gift boxes on ship and may go negative. Return gifts deduct finished bottles on ship and block when short. Wedding bottle quantities stay as they are. Saving an order does not deduct raw materials.',
-            'Nestiee 出貨時扣訂單上的禮盒，可以負數。回禮出貨時扣成品樽，不足就阻止。回禮樽數細節保持現狀。儲存訂單不會扣原料。',
+            'Nestiee deducts the ordered gift boxes on ship and may go negative. Wedding ship does not deduct finished bottles. Wedding bottles leave 婚禮回禮 at 包裝完成. Saving an order does not deduct raw materials.',
+            'Nestiee 出貨時扣訂單上的禮盒，可以負數。回禮出貨不扣成品樽。回禮在包裝完成時扣婚禮回禮庫存。儲存訂單不會扣原料。',
           )}
         </p>
         <ul className="text-[11px] text-gray-700 space-y-1">

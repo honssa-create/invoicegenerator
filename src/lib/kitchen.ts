@@ -117,6 +117,7 @@ export const KITCHEN_ACTIONS = [
   'make_return_gift',
   'restock_raw',
   'take_spare',
+  'wedding_packed',
   'adjust_stock',
   'complete_stew',
   'print_prep_sheet',
@@ -130,6 +131,7 @@ export const KITCHEN_ACTION_LABELS: Record<KitchenAction, string> = {
   make_return_gift: '包裝回禮',
   restock_raw: '補充原料',
   take_spare: '備品數量',
+  wedding_packed: '包裝完成',
   adjust_stock: '庫存調整',
   complete_stew: '完成燉製',
   print_prep_sheet: '列印材料單',
@@ -170,6 +172,9 @@ export interface FinishedRow {
   label: string;
   quantity: number;
   needed: number;
+  /** 婚禮回禮 bottles for the same size/flavor SKU. */
+  weddingQuantity?: number;
+  weddingNeeded?: number;
 }
 
 export interface ShippingBoxRow {
@@ -259,6 +264,7 @@ export interface KitchenMovement {
 export interface KitchenDemand {
   giftBoxes: Record<string, number>;
   finished: Record<string, number>;
+  wedding: Record<string, number>;
   raw: Record<string, number>;
   shippingBoxes: Record<string, number>;
   airColumnCaps: Record<string, number>;

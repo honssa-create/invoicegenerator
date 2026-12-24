@@ -12,7 +12,7 @@ export async function POST(request: Request) {
     const result = await recordSpareTaken(
       ownerId,
       session.userId,
-      { lines: body.lines },
+      { lines: body.lines, orderNumber: body.orderNumber },
       { isAdmin: session.role === 'admin' },
     );
     if (result.error) return NextResponse.json({ error: result.error }, { status: 400 });

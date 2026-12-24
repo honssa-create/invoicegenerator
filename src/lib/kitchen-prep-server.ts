@@ -1130,6 +1130,8 @@ export async function completePrepProduction(
         prepOrderId: existing.id,
         prepOrderCode: existing.order_code,
         remarks,
+        // 回禮訂單 Wedding → 婚禮回禮. 日常訂單 Daily and 補充存貨 Restock are 存貨 → 成品樽.
+        stockBucket: existing.order_type === 'wedding' ? 'wedding' : 'finished',
       });
       if (stockResult.error) throw new Error(stockResult.error);
     }

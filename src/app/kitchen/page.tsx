@@ -192,7 +192,11 @@ function mergeOrdersSlice(
     openOrders,
     demand,
     giftBoxes: prev.giftBoxes.map((g) => ({ ...g, needed: demand.giftBoxes[g.boxType] || 0 })),
-    finished: prev.finished.map((f) => ({ ...f, needed: demand.finished[f.sku] || 0 })),
+    finished: prev.finished.map((f) => ({
+      ...f,
+      needed: demand.finished[f.sku] || 0,
+      weddingNeeded: demand.wedding?.[f.sku] || 0,
+    })),
     shippingBoxes: (prev.shippingBoxes ?? []).map((b) => ({
       ...b,
       needed: demand.shippingBoxes?.[b.boxId] || 0,
@@ -246,6 +250,7 @@ function KitchenPageContent() {
   const [rawInputs, setRawInputs] = useState<Record<string, string>>({});
   // 備品數量 — bottles taken from 成品樽 at end of shift
   const [spareInputs, setSpareInputs] = useState<Record<string, string>>({});
+  const [spareOrderNumber, setSpareOrderNumber] = useState('');
   const [historyActionFilter, setHistoryActionFilter] = useState<KitchenAction | ''>('');
   const [orderGiftBoxFilter, setOrderGiftBoxFilter] = useState('');
 
@@ -724,6 +729,7 @@ function KitchenPageContent() {
   const openSpare = async () => {
     await ensureInventory();
     setSpareInputs({});
+    setSpareOrderNumber('');
     setModal('spare');
   };
 
@@ -965,7 +971,7 @@ function KitchenPageContent() {
       const res = await fetch('/api/kitchen/spare', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ lines }),
+        body: JSON.stringify({ lines, orderNumber: spareOrderNumber }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -1342,6 +1348,8 @@ function KitchenPageContent() {
                 <tr className="text-left text-gray-500 border-b">
                   <th className="py-2 pr-2">容量/口味</th>
                   <th className="py-2 pr-2 text-right">庫存</th>
+                  <th className="py-2 pr-2 text-right">需要</th>
+                  <th className="py-2 pr-2 text-right">婚禮回禮</th>
                   <th className="py-2 text-right">需要</th>
                   {state.isAdmin && <th className="py-2 text-right">Admin</th>}
                 </tr>
@@ -1354,7 +1362,11 @@ function KitchenPageContent() {
                   <tr key={f.sku} className="border-b border-gray-50">
                     <td className="py-2 pr-2">{f.label}</td>
                     <td className="py-2 pr-2 text-right font-medium">{have}</td>
-                    <td className={`py-2 text-right ${shortfall(have, needed)}`}>{needed}</td>
+                    <td className={`py-2 pr-2 text-right ${shortfall(have, needed)}`}>{needed}</td>
+                    <td className="py-2 pr-2 text-right font-medium tabular-nums">{f.weddingQuantity ?? 0}</td>
+                    <td className={`py-2 text-right ${shortfall(f.weddingQuantity ?? 0, f.weddingNeeded ?? 0)}`}>
+                      {f.weddingNeeded ?? 0}
+                    </td>
                     {state.isAdmin && (
                       <td className="py-2 text-right">
                         <button
@@ -1380,7 +1392,7 @@ function KitchenPageContent() {
                 {(state.airColumnCaps ?? []).length > 0 && (
                   <>
                     <tr aria-hidden="true">
-                      <td colSpan={state.isAdmin ? 4 : 3} className="p-0 h-0 border-t-2 border-gray-300" />
+                      <td colSpan={state.isAdmin ? 6 : 5} className="p-0 h-0 border-t-2 border-gray-300" />
                     </tr>
                     <tr>
                       <td
@@ -2179,6 +2191,14 @@ function KitchenPageContent() {
                 <p className="text-sm text-gray-500 mb-4">
                   收工前輸入拎走的備品樽數，會從成品樽庫存扣除。包裝禮盒數量請用「包裝禮盒」。
                 </p>
+                <label className="block text-sm text-gray-600 mb-1">訂單號碼</label>
+                <input
+                  type="text"
+                  className={`${inputCls} w-full mb-4`}
+                  value={spareOrderNumber}
+                  onChange={(e) => setSpareOrderNumber(e.target.value)}
+                  placeholder="例如 12327"
+                />
                 <div className="space-y-2 mb-4">
                   {(state?.finished ?? []).map((f) => (
                     <div key={f.sku} className="flex items-center gap-3">

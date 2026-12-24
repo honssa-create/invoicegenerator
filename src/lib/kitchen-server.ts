@@ -4,6 +4,7 @@ import {
   KITCHEN_ACTION_LABELS,
   displayKitchenStockWording,
   parseSpareTakenLines,
+  parseDefectiveBottleLines,
   roundRawQty,
   formatRawQty,
   kitchenStockQty,
@@ -39,6 +40,7 @@ import {
   type KitchenCatalogBundle,
 } from './kitchen-catalog';
 import { ensureCatalogStockRows, loadKitchenCatalog } from './kitchen-catalog-server';
+import { sumDefectiveBottlesByScheduleProduct } from './kitchen-production-schedule';
 import {
   NESTIEE_ORDER_TYPE,
   WEDDING_GIFT_ORDER_TYPE,
@@ -1743,6 +1745,85 @@ export async function recordSpareTaken(
       catalogBundle: bundle,
     }),
   };
+}
+
+const EMPTY_MOVEMENT_DELTAS: MovementDeltas = {
+  giftBoxDeltas: [],
+  finishedDeltas: [],
+  rawDeltas: [],
+  fulfillments: [],
+};
+
+/**
+ * Record 瑕疵品 bottles pulled out of finished stock.
+ * Shared kitchen_movements rows so every kitchen user can see the totals.
+ * Does not change 存貨 quantities.
+ */
+export async function recordDefectiveBottles(
+  ownerId: number,
+  actorId: number,
+  input: { lines?: unknown },
+  opts?: { isAdmin?: boolean },
+): Promise<{ error?: string; state?: KitchenState }> {
+  const bundle = await loadKitchenCatalog(ownerId);
+  const { catalog } = bundle;
+  await ensureSeed(ownerId, catalog);
+  const parsed = parseDefectiveBottleLines(input.lines, finishedSkusFromCatalog(catalog));
+  if (parsed.error) return { error: parsed.error };
+
+  const summaryParts = parsed.lines.map(
+    (line) => `${line.qty} ${skuLabel(line.sku, catalog)}`,
+  );
+
+  await insertMovement(
+    ownerId,
+    actorId,
+    'record_defective',
+    {
+      summary: summaryParts.join('\n'),
+      deltas: EMPTY_MOVEMENT_DELTAS,
+      lines: parsed.lines,
+    },
+    null,
+  );
+
+  return {
+    state: await getKitchenMutationState(ownerId, {
+      isAdmin: opts?.isAdmin,
+      catalogBundle: bundle,
+    }),
+  };
+}
+
+/** Non-voided 瑕疵品 totals keyed by 燕窩生產排程 product label. */
+export async function loadDefectiveBottlesByScheduleProduct(
+  ownerId: number,
+): Promise<Record<string, number>> {
+  const rows = (await db
+    .prepare(
+      `SELECT details_json FROM kitchen_movements
+       WHERE user_id = ? AND action = 'record_defective' AND voided_at IS NULL`,
+    )
+    .all(ownerId)) as { details_json: string }[];
+
+  const lines: { sku: string; qty: number }[] = [];
+  for (const row of rows) {
+    try {
+      const details = JSON.parse(row.details_json || '{}') as {
+        lines?: Array<{ sku?: unknown; qty?: unknown }>;
+      };
+      if (!Array.isArray(details.lines)) continue;
+      for (const line of details.lines) {
+        const sku = String(line?.sku || '').trim();
+        const qty = Math.floor(Number(line?.qty));
+        if (!sku || !Number.isFinite(qty) || qty <= 0) continue;
+        lines.push({ sku, qty });
+      }
+    } catch {
+      /* skip corrupt movement */
+    }
+  }
+  return sumDefectiveBottlesByScheduleProduct(lines);
 }
 
 const WEDDING_PACKED_FULFILL_KEY = 'wedding_packed';

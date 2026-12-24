@@ -5,7 +5,6 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import AppLayout from '@/components/AppLayout';
 import KitchenAdminPanel from '@/components/KitchenAdminPanel';
-import KitchenShippingBoxInventory from '@/components/KitchenShippingBoxInventory';
 import KitchenWidgetsPanel from '@/components/KitchenWidgetsPanel';
 import {
   peekKitchenBootstrapLiteCache,
@@ -55,7 +54,7 @@ import {
   type NestieeDateFilterType,
 } from '@/lib/nestiee-order-demand';
 
-type Modal = 'gift' | 'return' | 'restock' | 'spare' | null;
+type Modal = 'gift' | 'return' | 'restock' | 'spare' | 'defective' | null;
 
 type AdjustStockMode = 'set' | 'add';
 
@@ -253,6 +252,7 @@ function KitchenPageContent() {
   const [spareInputs, setSpareInputs] = useState<Record<string, string>>({});
   const [spareOrderNumber, setSpareOrderNumber] = useState('');
   const [spareOrderError, setSpareOrderError] = useState('');
+  const [defectiveInputs, setDefectiveInputs] = useState<Record<string, string>>({});
   const [historyActionFilter, setHistoryActionFilter] = useState<KitchenAction | ''>('');
   const [orderGiftBoxFilter, setOrderGiftBoxFilter] = useState('');
 
@@ -421,11 +421,6 @@ function KitchenPageContent() {
   useEffect(() => {
     void loadInitial();
   }, []);
-  useEffect(() => {
-    if (state && stockExpanded) {
-      void ensureInventory();
-    }
-  }, [state, stockExpanded]);
   useEffect(() => {
     if (!toast) return;
     const t = setTimeout(() => setToast(null), 4500);
@@ -736,6 +731,12 @@ function KitchenPageContent() {
     setModal('spare');
   };
 
+  const openDefective = async () => {
+    await ensureInventory();
+    setDefectiveInputs({});
+    setModal('defective');
+  };
+
   const clearOrderTicks = (orderId: number) => {
     setTempTicks((prev) => {
       const next = { ...prev };
@@ -982,6 +983,31 @@ function KitchenPageContent() {
     }
   };
 
+  const submitDefective = async () => {
+    const lines = Object.entries(defectiveInputs)
+      .map(([sku, v]) => ({ sku, qty: Math.floor(Number(v)) }))
+      .filter((d) => Number.isFinite(d.qty) && d.qty !== 0);
+    setBusy(true);
+    try {
+      const res = await fetch('/api/kitchen/defective', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ lines }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        flash(data.error || 'Failed', 'error');
+        return;
+      }
+      applyKitchenState(data.state);
+      setShippingStockRevision((revision) => revision + 1);
+      setModal(null);
+      flash(bi('Defective bottles recorded', '瑕疵品已入帳'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const voidMovement = async (id: number, actionLabel: string) => {
     if (!confirm(bi(`Cancel ${actionLabel}?`, `確定取消「${actionLabel}」？`))) return;
     setBusy(true);
@@ -1157,411 +1183,6 @@ function KitchenPageContent() {
 
       <KitchenWidgetsPanel refreshKey={shippingStockRevision} />
 
-      {/* Inventory — expanded by default */}
-      <div className="mb-6 rounded-xl border border-gray-200 bg-white overflow-hidden">
-        <button
-          type="button"
-          aria-expanded={stockExpanded}
-          className="w-full flex items-center justify-between gap-3 px-5 py-4 text-left hover:bg-gray-50 transition-colors"
-          {...tapProps(toggleStockExpanded)}
-        >
-          <div>
-            <h2 className="font-semibold text-gray-900">{bi('Inventory', '庫存')}</h2>
-            <p className="text-sm text-gray-500 mt-0.5">
-              {bi('Gift boxes · products · stock · raw materials', '禮盒 · 產品 · 存貨 · 原料')}
-            </p>
-          </div>
-          <span className="text-gray-400 text-lg shrink-0" aria-hidden>
-            {stockExpanded ? '▾' : '▸'}
-          </span>
-        </button>
-        {stockExpanded && (
-          <div className="px-5 pb-5 border-t border-gray-100">
-            {inventoryLoading ? (
-              <div className="flex items-center justify-center py-12">
-                <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-brand-600" />
-              </div>
-            ) : (
-              <>
-      {(() => {
-        const lowBoxes = state.giftBoxes.filter((g) => giftBoxTopUpQty(g.quantity, giftMinStock) > 0);
-        if (!lowBoxes.length) return null;
-        return (
-          <div className="mt-4 mb-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-            {bi(
-              `Gift boxes below ${giftMinStock}: `,
-              `禮盒低於 ${giftMinStock}：`
-            )}
-            {lowBoxes.map((g) => g.label).join('、')}
-            {bi(
-              ` — use Package to restock${state.holidayMode ? ' (holiday mode)' : ''}.`,
-              ` — 請用「包裝」補充${state.holidayMode ? '（節日模式）' : ''}。`
-            )}
-          </div>
-        );
-      })()}
-      <KitchenShippingBoxInventory
-        boxes={state.shippingBoxes ?? []}
-        products={state.inventoryProducts ?? []}
-        isAdmin={state.isAdmin}
-        busy={busy}
-        onAdjust={(box) =>
-          openAdjustStock({
-            kind: 'shipping_box',
-            key: box.boxId,
-            label: box.label,
-            current: box.quantity,
-          })
-        }
-        onImported={(next) => {
-          applyKitchenState(next as KitchenState);
-          setShippingStockRevision((revision) => revision + 1);
-        }}
-        onError={(message) => flash(message, 'error')}
-        onSuccess={(message) => flash(message, 'success')}
-        onBusy={setBusy}
-      />
-      <div className="grid lg:grid-cols-3 gap-6">
-        <div className="bg-white rounded-xl border border-gray-200 p-5">
-          <h2 className="font-semibold text-gray-900 mb-3">{bi('Gift boxes', '禮盒庫存')}</h2>
-          <ul className="divide-y divide-gray-100">
-            {state.giftBoxes.map((g) => {
-              const have = kitchenStockQty(
-                availableStockMaps.giftBoxes[g.boxType] ?? g.quantity,
-              );
-              const needed = Math.max(0, g.needed - (tempReserved.gift[g.boxType] || 0));
-              const low = giftBoxTopUpQty(g.quantity, giftMinStock) > 0;
-              const stockNegative = have < 0;
-              return (
-                <li
-                  key={g.boxType}
-                  className={`flex items-center gap-2 py-2 ${low || stockNegative ? 'bg-amber-50/60 -mx-2 px-2 rounded-lg' : ''}`}
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="text-sm font-medium text-gray-900">{g.label}</div>
-                    <div className="text-xs text-gray-500 mt-0.5">
-                      <span
-                        className={stockNegative || low ? 'text-red-600 font-medium tabular-nums' : 'tabular-nums'}
-                      >
-                        {bi('Stock', '庫存')} {have}
-                      </span>
-                      <span className="mx-1">·</span>
-                      {needed > 0 ? (
-                        <button
-                          type="button"
-                          className={`underline-offset-2 hover:underline ${shortfall(have, needed)}`}
-                          title={bi('Show orders needing this gift box', '顯示需要此禮盒的訂單')}
-                          onClick={() => applyGiftBoxOrderFilter(g.boxType)}
-                        >
-                          {bi('Need', '需要')} {needed}
-                        </button>
-                      ) : (
-                        <span className={shortfall(have, needed)}>
-                          {bi('Need', '需要')} {needed}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                  <TapButton
-                    disabled={busy}
-                    onTap={() => {
-                      void openGift(undefined, g.boxType);
-                    }}
-                    className="shrink-0 inline-flex min-h-[44px] min-w-[72px] items-center justify-center text-sm px-3 rounded-md bg-green-600 text-white hover:bg-green-700 disabled:opacity-40"
-                  >
-                    {bi('Package', '包裝')}
-                  </TapButton>
-                  {state.isAdmin && (
-                    <TapButton
-                      disabled={busy}
-                      onTap={() =>
-                        openAdjustStock({
-                          kind: 'gift_box',
-                          key: g.boxType,
-                          label: g.label,
-                          current: g.quantity,
-                        })
-                      }
-                      className="shrink-0 min-h-[44px] px-2 text-sm text-brand-600 disabled:opacity-40"
-                    >
-                      設定
-                    </TapButton>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-
-        <div className="bg-white rounded-xl border border-gray-200 p-5 lg:col-span-1">
-          <h2 className="font-semibold text-gray-900 mb-3">
-            {bi('Stock', '存貨')}
-          </h2>
-          <p className="text-xs text-gray-500 mb-2">
-            {bi(
-              'Date filter below applies to 氣柱帽 need/used counts.',
-              '下方日期篩選適用於氣柱帽「需要／已用」。',
-            )}
-          </p>
-          <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-end gap-2 mb-3">
-            <div className="grid grid-cols-2 gap-2 sm:contents">
-              <DateFilterField
-                label={FILTER.startDate}
-                value={packagingDateStart}
-                onChange={setPackagingDateStart}
-              />
-              <DateFilterField
-                label={FILTER.endDate}
-                value={packagingDateEnd}
-                onChange={setPackagingDateEnd}
-              />
-            </div>
-            <div
-              className="inline-flex rounded-lg border border-gray-200 bg-gray-50 p-0.5 text-xs self-start"
-              role="group"
-            >
-              {NESTIEE_DATE_FILTER_TYPES.map((option) => {
-                const active = packagingDateFilterType === option;
-                const label = PACKAGING_DATE_FILTER_LABELS[option];
-                return (
-                  <button
-                    key={option}
-                    type="button"
-                    className={`min-h-[36px] px-2 py-1 rounded-md font-medium ${
-                      active ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-600'
-                    }`}
-                    {...tapProps(() => setPackagingDateFilterType(option))}
-                  >
-                    {bi(label.en, label.zh)}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="text-left text-gray-500 border-b">
-                  <th className="py-2 pr-2">容量/口味</th>
-                  <th className="py-2 pr-2 text-right">庫存</th>
-                  <th className="py-2 pr-2 text-right">需要</th>
-                  <th className="py-2 pr-2 text-right">婚禮回禮</th>
-                  <th className="py-2 text-right">需要</th>
-                  {state.isAdmin && <th className="py-2 text-right">Admin</th>}
-                </tr>
-              </thead>
-              <tbody>
-                {state.finished.map((f) => {
-                  const have = availableStockMaps.finished[f.sku] ?? f.quantity;
-                  const needed = Math.max(0, f.needed - (tempReserved.finished[f.sku] || 0));
-                  return (
-                  <tr key={f.sku} className="border-b border-gray-50">
-                    <td className="py-2 pr-2">{f.label}</td>
-                    <td className="py-2 pr-2 text-right font-medium">{have}</td>
-                    <td className={`py-2 pr-2 text-right ${shortfall(have, needed)}`}>{needed}</td>
-                    <td className="py-2 pr-2 text-right font-medium tabular-nums">{f.weddingQuantity ?? 0}</td>
-                    <td className={`py-2 text-right ${shortfall(f.weddingQuantity ?? 0, f.weddingNeeded ?? 0)}`}>
-                      {f.weddingNeeded ?? 0}
-                    </td>
-                    {state.isAdmin && (
-                      <td className="py-2 text-right">
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() =>
-                            openAdjustStock({
-                              kind: 'finished',
-                              key: f.sku,
-                              label: f.label,
-                              current: f.quantity,
-                            })
-                          }
-                          className="text-xs text-brand-600 hover:underline disabled:opacity-40"
-                        >
-                          設定
-                        </button>
-                      </td>
-                    )}
-                  </tr>
-                  );
-                })}
-                {(state.airColumnCaps ?? []).length > 0 && (
-                  <>
-                    <tr aria-hidden="true">
-                      <td colSpan={state.isAdmin ? 6 : 5} className="p-0 h-0 border-t-2 border-gray-300" />
-                    </tr>
-                    <tr>
-                      <td
-                        colSpan={state.isAdmin ? 5 : 4}
-                        className="py-2 text-xs font-semibold uppercase tracking-wide text-gray-500"
-                      >
-                        {bi('Air column caps', '氣柱帽')}
-                      </td>
-                    </tr>
-                    <tr className="text-left text-gray-500 border-b text-xs">
-                      <th className="py-1 pr-2">{bi('Item', '項目')}</th>
-                      <th className="py-1 pr-2 text-right">{bi('Stock', '庫存')}</th>
-                      <th className="py-1 pr-2 text-right">{bi('Used', '已用')}</th>
-                      <th className="py-1 text-right">{bi('Need', '需要')}</th>
-                      {state.isAdmin && <th className="py-1 text-right">Admin</th>}
-                    </tr>
-                    {(state.airColumnCaps ?? []).map((cap) => {
-                      const stock = cap.quantity;
-                      const used = cap.used;
-                      const needed = cap.needed;
-                      const remaining = Math.max(0, stock - used);
-                      return (
-                        <tr key={cap.capId} className="border-b border-gray-50 bg-gray-50/50">
-                          <td className="py-2 pr-2">{cap.label}</td>
-                          <td className="py-2 pr-2 text-right font-medium tabular-nums">{stock}</td>
-                          <td className="py-2 pr-2 text-right tabular-nums">{used}</td>
-                          <td
-                            className={`py-2 text-right tabular-nums ${packagingShortfall(stock, used, needed)}`}
-                            title={bi(`Remaining usable: ${remaining}`, `可用餘量：${remaining}`)}
-                          >
-                            {needed}
-                          </td>
-                          {state.isAdmin && (
-                            <td className="py-2 text-right">
-                              <button
-                                type="button"
-                                disabled={busy}
-                                onClick={() =>
-                                  openAdjustStock({
-                                    kind: 'air_column_cap',
-                                    key: cap.capId,
-                                    label: cap.label,
-                                    current: cap.quantity,
-                                  })
-                                }
-                                className="text-xs text-brand-600 hover:underline disabled:opacity-40"
-                              >
-                                設定
-                              </button>
-                            </td>
-                          )}
-                        </tr>
-                      );
-                    })}
-                  </>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        <div className="bg-white rounded-xl border border-gray-200 p-5">
-          <h2 className="font-semibold text-gray-900 mb-3">{bi('Raw materials', '原料')}</h2>
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="text-left text-gray-500 border-b">
-                  <th className="py-2 pr-2">原料</th>
-                  <th className="py-2 pr-2 text-right">庫存</th>
-                  <th className="py-2 pr-2 text-right">需要</th>
-                  <th className="py-2 text-right">可用</th>
-                  {state.isAdmin && <th className="py-2 text-right">Admin</th>}
-                </tr>
-              </thead>
-              <tbody>
-                {state.raw.filter((r) => !isReserveRawMaterial(r.name) && !isUntrackedStewIngredient(r.name) && r.name !== '燕餅' && r.name !== '玻璃燉瓶').map((r) => {
-                  const have = kitchenStockQty(availableStockMaps.raw[r.name] ?? r.quantity);
-                  const needed = r.needed;
-                  const available = have - needed;
-                  const stockNegative = have < 0;
-                  return (
-                  <tr key={r.name} className="border-b border-gray-50">
-                    <td className="py-2 pr-2">
-                      {r.name}
-                      <span className="text-gray-400 text-xs ml-1">{r.unit}</span>
-                    </td>
-                    <td
-                      className={`py-2 pr-2 text-right font-medium ${stockNegative ? 'text-red-600' : ''}`}
-                    >
-                      {formatRawQty(have, r.unit)}
-                    </td>
-                    <td className={`py-2 pr-2 text-right ${shortfall(have, needed)}`}>
-                      {formatRawQty(needed, r.unit)}
-                    </td>
-                    <td className={`py-2 text-right font-medium ${available < 0 ? 'text-red-600' : ''}`}>
-                      {formatRawQty(available, r.unit)}
-                    </td>
-                    {state.isAdmin && (
-                      <td className="py-2 text-right">
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() =>
-                            openAdjustStock({
-                              kind: 'raw',
-                              key: r.name,
-                              label: r.name,
-                              current: r.quantity,
-                              unit: r.unit,
-                            })
-                          }
-                          className="text-xs text-brand-600 hover:underline disabled:opacity-40"
-                        >
-                          設定
-                        </button>
-                      </td>
-                    )}
-                  </tr>
-                  );
-                })}
-                {state.raw.some((r) => isReserveRawMaterial(r.name)) && (
-                  <tr aria-hidden>
-                    <td colSpan={state.isAdmin ? 5 : 4} className="p-0 h-0 border-t-2 border-black" />
-                  </tr>
-                )}
-                {state.raw.filter((r) => isReserveRawMaterial(r.name)).map((r) => {
-                  const have = availableStockMaps.raw[r.name] ?? r.quantity;
-                  const available = Math.max(0, have - r.needed);
-                  return (
-                  <tr key={r.name} className="border-b border-gray-50 bg-gray-50/40">
-                    <td className="py-2 pr-2">
-                      {r.name}
-                      <span className="text-gray-400 text-xs ml-1">g</span>
-                    </td>
-                    <td className="py-2 pr-2 text-right text-gray-300">—</td>
-                    <td className="py-2 pr-2 text-right text-gray-300">—</td>
-                    <td className={`py-2 text-right font-medium ${available <= 0 ? 'text-gray-400' : ''}`}>
-                      {formatRawQty(available, 'g')}
-                    </td>
-                    {state.isAdmin && (
-                      <td className="py-2 text-right">
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() =>
-                            openAdjustStock({
-                              kind: 'raw',
-                              key: r.name,
-                              label: r.name,
-                              current: r.quantity,
-                              unit: r.unit,
-                            })
-                          }
-                          className="text-xs text-brand-600 hover:underline disabled:opacity-40"
-                        >
-                          設定
-                        </button>
-                      </td>
-                    )}
-                  </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </div>
-              </>
-            )}
-          </div>
-        )}
-      </div>
-
       {/* Actions */}
       <div className="flex flex-wrap gap-3 mb-8">
         <TapButton
@@ -1592,6 +1213,14 @@ function KitchenPageContent() {
           className="min-h-[44px] px-4 py-3 rounded-xl bg-green-600 text-white text-sm font-medium hover:bg-green-700"
         >
           婚禮加單扣存貨
+        </TapButton>
+        <TapButton
+          onTap={() => {
+            void openDefective();
+          }}
+          className="min-h-[44px] px-4 py-3 rounded-xl bg-green-600 text-white text-sm font-medium hover:bg-green-700"
+        >
+          瑕疵品
         </TapButton>
       </div>
 
@@ -2343,6 +1972,147 @@ function KitchenPageContent() {
                     type="button"
                     disabled={busy}
                     onClick={submitSpare}
+                    className="px-4 py-2 rounded-lg bg-brand-600 text-white disabled:opacity-40"
+                  >
+                    {BTN.confirm}
+                  </button>
+                </div>
+              </>
+            )}
+
+            {modal === 'defective' && (
+              <>
+                <h3 className="text-lg font-semibold mb-2">瑕疵品</h3>
+                <p className="text-sm text-gray-500 mb-4">
+                  抽起瑕疵品時，輸入樽數。產品同「婚禮加單扣存貨」一樣，涵蓋 25g–75g 口味。紀錄會顯示喺燕窩生產排程「瑕疵品」欄，唔會改庫存。
+                </p>
+                <div className="space-y-4 mb-4">
+                  {(
+                    [
+                      { key: '25g', title: '25g', match: (sku: string) => parseFinishedSku(sku)?.capacity === '25g' },
+                      { key: '45g', title: '45g', match: (sku: string) => parseFinishedSku(sku)?.capacity === '45g' },
+                    ] as const
+                  ).map((group) => {
+                    const rows = (state?.finished ?? []).filter((f) => group.match(f.sku));
+                    if (rows.length === 0) return null;
+                    return (
+                      <div key={group.key} className="rounded-xl border border-gray-200 overflow-hidden">
+                        <div className="bg-gray-50 px-3 py-2 text-sm font-semibold text-gray-800">
+                          {group.title}
+                        </div>
+                        <div className="divide-y divide-gray-100 px-3">
+                          {rows.map((f) => (
+                            <div key={f.sku} className="flex items-center gap-3 py-2">
+                              <label className="flex-1 min-w-0 text-sm text-gray-700">
+                                {f.label}
+                                <span className="text-gray-400 text-xs ml-2 tabular-nums">
+                                  庫存 {f.quantity}
+                                </span>
+                              </label>
+                              <input
+                                type="number"
+                                min={0}
+                                step={1}
+                                inputMode="numeric"
+                                value={defectiveInputs[f.sku] ?? ''}
+                                onChange={(e) =>
+                                  setDefectiveInputs((prev) => ({ ...prev, [f.sku]: e.target.value }))
+                                }
+                                placeholder="0"
+                                className="w-20 sm:w-24 min-h-[44px] border border-gray-200 rounded-lg px-3 py-2 text-sm text-right tabular-nums"
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                  {(() => {
+                    const flavorOrder = ['osmanthus', 'red_date', 'rock_sugar'] as const;
+                    const flavorLabel = { osmanthus: '桂花', red_date: '紅棗', rock_sugar: '冰糖' };
+                    const rows = flavorOrder.flatMap((flavor) => {
+                      const sku = `75g_big_belly|${flavor}`;
+                      const stock = (state?.finished ?? []).find((f) => f.sku === sku);
+                      if (!stock) return [];
+                      return [{ sku, label: `75g ${flavorLabel[flavor]}`, quantity: stock.quantity }];
+                    });
+                    if (rows.length === 0) return null;
+                    return (
+                      <div className="rounded-xl border border-gray-200 overflow-hidden">
+                        <div className="bg-gray-50 px-3 py-2 text-sm font-semibold text-gray-800">75g</div>
+                        <div className="divide-y divide-gray-100 px-3">
+                          {rows.map((f) => (
+                            <div key={f.sku} className="flex items-center gap-3 py-2">
+                              <label className="flex-1 min-w-0 text-sm text-gray-700">
+                                {f.label}
+                                <span className="text-gray-400 text-xs ml-2 tabular-nums">
+                                  庫存 {f.quantity}
+                                </span>
+                              </label>
+                              <input
+                                type="number"
+                                min={0}
+                                step={1}
+                                inputMode="numeric"
+                                value={defectiveInputs[f.sku] ?? ''}
+                                onChange={(e) =>
+                                  setDefectiveInputs((prev) => ({ ...prev, [f.sku]: e.target.value }))
+                                }
+                                placeholder="0"
+                                className="w-20 sm:w-24 min-h-[44px] border border-gray-200 rounded-lg px-3 py-2 text-sm text-right tabular-nums"
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
+                  {(state?.finished ?? []).some((f) => {
+                    const cap = parseFinishedSku(f.sku)?.capacity;
+                    return cap !== '25g' && cap !== '45g' && cap !== '75g' && cap !== '75g_big_belly';
+                  }) && (
+                    <div className="rounded-xl border border-gray-200 overflow-hidden">
+                      <div className="bg-gray-50 px-3 py-2 text-sm font-semibold text-gray-800">其他</div>
+                      <div className="divide-y divide-gray-100 px-3">
+                        {(state?.finished ?? [])
+                          .filter((f) => {
+                            const cap = parseFinishedSku(f.sku)?.capacity;
+                            return cap !== '25g' && cap !== '45g' && cap !== '75g' && cap !== '75g_big_belly';
+                          })
+                          .map((f) => (
+                            <div key={f.sku} className="flex items-center gap-3 py-2">
+                              <label className="flex-1 min-w-0 text-sm text-gray-700">
+                                {f.label}
+                                <span className="text-gray-400 text-xs ml-2 tabular-nums">
+                                  庫存 {f.quantity}
+                                </span>
+                              </label>
+                              <input
+                                type="number"
+                                min={0}
+                                step={1}
+                                inputMode="numeric"
+                                value={defectiveInputs[f.sku] ?? ''}
+                                onChange={(e) =>
+                                  setDefectiveInputs((prev) => ({ ...prev, [f.sku]: e.target.value }))
+                                }
+                                placeholder="0"
+                                className="w-20 sm:w-24 min-h-[44px] border border-gray-200 rounded-lg px-3 py-2 text-sm text-right tabular-nums"
+                              />
+                            </div>
+                          ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button type="button" className="px-4 py-2 rounded-lg border" onClick={() => setModal(null)}>
+                    {BTN.cancel}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={submitDefective}
                     className="px-4 py-2 rounded-lg bg-brand-600 text-white disabled:opacity-40"
                   >
                     {BTN.confirm}

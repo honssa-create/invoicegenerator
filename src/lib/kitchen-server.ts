@@ -1309,85 +1309,11 @@ export async function allocateGiftBox(
 }
 
 export async function makeReturnGift(
-  ownerId: number,
-  actorId: number,
-  input: { orderId: number; lines?: { needKey: string; qty: number }[] }
+  _ownerId: number,
+  _actorId: number,
+  _input: { orderId: number; lines?: { needKey: string; qty: number }[] }
 ): Promise<{ error?: string; state?: KitchenState }> {
-  const bundle = await loadKitchenCatalog(ownerId);
-  const { catalog } = bundle;
-  await ensureSeed(ownerId, catalog);
-  const orderId = Number(input.orderId);
-  const row = (await db
-    .prepare('SELECT id, po_number, order_type, fields_json FROM orders WHERE id = ? AND user_id = ?')
-    .get(orderId, ownerId)) as OrderRow | undefined;
-  if (!row) return { error: 'Order not found' };
-
-  const fields = orderFieldsFromRow(row);
-  if (orderTypeFromFields(fields) !== WEDDING_GIFT_ORDER_TYPE) {
-    return { error: 'Order is not a 回禮 order' };
-  }
-
-  const fulfillments = await loadFulfillments(ownerId);
-  const needs = returnGiftNeeds(row, fields, fulfillments, catalog).filter((n) => n.remaining > 0);
-  if (needs.length === 0) return { error: 'No remaining bottles to fulfill' };
-
-  const needByKey = new Map(needs.map((n) => [n.needKey, n]));
-  const requested =
-    Array.isArray(input.lines) && input.lines.length > 0
-      ? input.lines
-      : needs.map((n) => ({ needKey: n.needKey, qty: n.remaining }));
-
-  const stock = await loadStockMaps(ownerId, catalog);
-  const weddingDeltas: NonNullable<MovementDeltas['weddingDeltas']> = [];
-  const fulRows: MovementDeltas['fulfillments'] = [];
-
-  for (const line of requested) {
-    const qty = Math.floor(Number(line.qty) || 0);
-    if (qty <= 0) continue;
-    const n = needByKey.get(line.needKey);
-    if (!n) return { error: `Unknown need line: ${line.needKey}` };
-    if (qty > n.remaining) {
-      return { error: `${skuLabel(n.needKey.slice(7), catalog)} 超過剩餘需要（最多 ${n.remaining}）` };
-    }
-    const sku = n.needKey.slice(7);
-    if ((stock.wedding?.[sku] || 0) < qty) {
-      return {
-        error: `婚禮回禮不足：${skuLabel(sku, catalog)}（需要 ${qty}，現有 ${stock.wedding?.[sku] || 0}）`,
-      };
-    }
-    weddingDeltas.push({ sku, delta: -qty });
-    fulRows.push({ orderId, needKey: n.needKey, qty });
-    stock.wedding = stock.wedding || {};
-    stock.wedding[sku] = (stock.wedding[sku] || 0) - qty;
-  }
-
-  if (fulRows.length === 0) return { error: '請至少製作 1 樽' };
-
-  const cleanSummary = [
-    `PO# ${row.po_number || orderId}`,
-    ...fulRows.map((f) => `−${skuLabel(f.needKey.slice(7), catalog)} ${f.qty}`),
-  ];
-
-  const deltas: MovementDeltas = {
-    giftBoxDeltas: [],
-    finishedDeltas: [],
-    weddingDeltas,
-    rawDeltas: [],
-    fulfillments: fulRows,
-  };
-
-  await db.transaction(async () => {
-    await applyDeltas(ownerId, deltas, catalog);
-    await insertMovement(
-      ownerId,
-      actorId,
-      'make_return_gift',
-      { summary: cleanSummary.join('\n'), deltas },
-      orderId
-    );
-  });
-
-  return { state: await getKitchenMutationState(ownerId, { catalogBundle: bundle }) };
+  return { error: '手動包裝回禮已停用。婚禮回禮只在包裝完成時扣除。' };
 }
 
 export type AllocateRemainingResult =
@@ -1791,6 +1717,49 @@ export async function recordSpareTaken(
 }
 
 const WEDDING_PACKED_FULFILL_KEY = 'wedding_packed';
+const WEDDING_PACKED_BASELINE_KEY = 'kitchen_wedding_packed_baseline_v1';
+
+/**
+ * Go-live baseline: wedding orders already at 包裝完成 or later are marked handled
+ * without changing 婚禮回禮 stock. Must run before a sync writes a new packed status.
+ */
+export async function ensureWeddingPackedGoLiveBaseline(): Promise<{ marked: number; alreadyDone: boolean }> {
+  const done = await db.prepare('SELECT key FROM app_migrations WHERE key = ?').get(WEDDING_PACKED_BASELINE_KEY);
+  if (done) return { marked: 0, alreadyDone: true };
+
+  const kitchenOwnerId = await resolveKitchenOwnerUserId();
+  const rows = (await db
+    .prepare(
+      `SELECT id, status, order_type, fields_json
+       FROM orders
+       WHERE order_type = ?
+          OR COALESCE(fields_json::jsonb->>'order_type', '') = ?`,
+    )
+    .all(WEDDING_GIFT_ORDER_TYPE, WEDDING_GIFT_ORDER_TYPE)) as Array<
+    OrderRow & { status: string | null }
+  >;
+
+  let marked = 0;
+  await db.transaction(async () => {
+    const again = await db.prepare('SELECT key FROM app_migrations WHERE key = ?').get(WEDDING_PACKED_BASELINE_KEY);
+    if (again) return;
+    for (const row of rows) {
+      const fields = orderFieldsFromRow(row);
+      if (orderTypeFromFields(fields) !== WEDDING_GIFT_ORDER_TYPE) continue;
+      if (!weddingStatusReachedPacked(row.status)) continue;
+      await db
+        .prepare(
+          `INSERT INTO kitchen_order_fulfillments (user_id, order_id, need_key, fulfilled_qty, updated_at)
+           VALUES (?, ?, ?, 1, to_char(NOW() AT TIME ZONE 'Asia/Hong_Kong', 'YYYY-MM-DD HH24:MI:SS'))
+           ON CONFLICT (user_id, order_id, need_key) DO NOTHING`,
+        )
+        .run(kitchenOwnerId, row.id, WEDDING_PACKED_FULFILL_KEY);
+      marked += 1;
+    }
+    await db.prepare('INSERT INTO app_migrations (key) VALUES (?) ON CONFLICT DO NOTHING').run(WEDDING_PACKED_BASELINE_KEY);
+  });
+  return { marked, alreadyDone: false };
+}
 
 /**
  * Deduct 回禮 bottle qty from 婚禮回禮 once the order reaches 包裝完成.
@@ -1804,6 +1773,7 @@ export async function tryDeductWeddingReturnOnPacked(
   status: string,
 ): Promise<{ deducted: boolean; skipped?: string; summary?: string }> {
   if (!weddingStatusReachedPacked(status)) return { deducted: false, skipped: 'status' };
+  await ensureWeddingPackedGoLiveBaseline();
   const kitchenOwnerId = await resolveKitchenOwnerUserId();
   const { catalog } = await loadKitchenCatalog(kitchenOwnerId);
   await ensureSeed(kitchenOwnerId, catalog);

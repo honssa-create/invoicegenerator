@@ -802,20 +802,8 @@ function KitchenPageContent() {
     setBusy(true);
     try {
       if (order.type === 'return_gift') {
-        const res = await fetch('/api/kitchen/make-return-gift', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            orderId: order.id,
-            lines: pending.map((n) => ({ needKey: n.needKey, qty: n.remaining })),
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          flash(data.error || 'Failed', 'error');
-          return;
-        }
-        applyKitchenState(data.state);
+        flash(bi('Wedding returns deduct only at 包裝完成', '回禮只在包裝完成時扣除婚禮回禮庫存'), 'error');
+        return;
       } else {
         let latest = state;
         for (const n of pending) {
@@ -1591,19 +1579,6 @@ function KitchenPageContent() {
         </TapButton>
         <TapButton
           onTap={() => {
-            void openReturn();
-          }}
-          className="relative min-h-[44px] px-4 py-3 rounded-xl bg-green-600 text-white text-sm font-medium hover:bg-green-700"
-        >
-          包裝回禮
-          {returnNeededCount > 0 && (
-            <span className="absolute -top-2 -right-2 bg-amber-500 text-white text-xs rounded-full px-2 py-0.5">
-              {returnNeededCount}
-            </span>
-          )}
-        </TapButton>
-        <TapButton
-          onTap={() => {
             void openRestock();
           }}
           className="min-h-[44px] px-4 py-3 rounded-xl bg-green-600 text-white text-sm font-medium hover:bg-green-700"
@@ -1775,14 +1750,18 @@ function KitchenPageContent() {
                     <td className="py-2">
                       {o.fullyFulfilled ? (
                         <span className="text-xs text-green-700">已分配</span>
-                      ) : (
+                      ) : o.type === 'nestiee' ? (
                         <button
                           type="button"
                           className="px-3 py-1.5 rounded-lg border border-gray-300 text-xs font-medium hover:bg-gray-50"
-                          onClick={() => (o.type === 'nestiee' ? openGift(o) : openReturn(o))}
+                          onClick={() => {
+                            void openGift(o);
+                          }}
                         >
                           分配
                         </button>
+                      ) : (
+                        <span className="text-xs text-gray-500">包裝完成時扣除</span>
                       )}
                     </td>
                   </tr>

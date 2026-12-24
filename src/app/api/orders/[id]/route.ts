@@ -8,7 +8,11 @@ import { getDataOwnerId } from '@/lib/org-server';
 import { trashOrder } from '@/lib/trash';
 import { isWeddingGiftOrderType, orderDueDateColumnFromFields, orderTypeFromFields, pruneStaleOrderFields } from '@/lib/orders';
 import { ensurePrepFromWeddingOrder } from '@/lib/kitchen-prep-server';
-import { tryAllocateKitchenOnShipTransition, tryDeductWeddingReturnOnPacked } from '@/lib/kitchen-server';
+import {
+  ensureWeddingPackedGoLiveBaseline,
+  tryAllocateKitchenOnShipTransition,
+  tryDeductWeddingReturnOnPacked,
+} from '@/lib/kitchen-server';
 import { CONFLICT_MESSAGE, timestampsMatch } from '@/lib/concurrency';
 import { trySyncCustomerFromOrderRecord } from '@/lib/customer-server';
 import { cleanupReplacedOrderPaymentReceipts } from '@/lib/stored-file-cleanup';
@@ -135,6 +139,7 @@ export async function PATCH(request: Request, { params }: { params: { id: string
 
     let kitchenAllocatedSummary: string | undefined;
     if ('status' in core && typeof core.status === 'string' && core.status && core.status !== existing.status) {
+      await ensureWeddingPackedGoLiveBaseline();
       let fieldsBeforeShip: Record<string, unknown> = {};
       try {
         fieldsBeforeShip = existing.fields_json ? JSON.parse(existing.fields_json) : {};

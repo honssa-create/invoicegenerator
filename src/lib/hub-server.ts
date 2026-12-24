@@ -43,7 +43,11 @@ import { recordWooShipChanges } from './ship-dashboards-server';
 import { getOrder } from './order-server';
 import { trySyncCustomerFromOrderRecord } from './customer-server';
 import { getWooStoreConfigs } from './woocommerce';
-import { tryAllocateKitchenOnShipTransition, tryDeductWeddingReturnOnPacked } from './kitchen-server';
+import {
+  ensureWeddingPackedGoLiveBaseline,
+  tryAllocateKitchenOnShipTransition,
+  tryDeductWeddingReturnOnPacked,
+} from './kitchen-server';
 import { logActivity } from './activity';
 
 export interface HubOrderUpsertInput {
@@ -221,6 +225,7 @@ export async function upsertHubOrder(
   userId: number,
   input: HubOrderUpsertInput
 ): Promise<{ id: number; inserted: boolean; system_order_no: string }> {
+  await ensureWeddingPackedGoLiveBaseline();
   input = {
     ...input,
     customer_name: normalizeCustomerName(input.customer_name) || input.customer_name.trim(),

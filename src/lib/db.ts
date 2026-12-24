@@ -995,6 +995,10 @@ async function runBootDataFixes(): Promise<void> {
   // One-shot 改收貨日期 for Nestiee #12455. Inserts one feed row; does not update the order.
   const { backfillWooShipOrder12455ReceiptDateOnce } = await import('./woo-ship-12455-backfill');
   await backfillWooShipOrder12455ReceiptDateOnce();
+
+  // First boot of 婚禮回禮 deduction: mark orders already packed so go-live stock is not reduced.
+  const { ensureWeddingPackedGoLiveBaseline } = await import('./kitchen-server');
+  await ensureWeddingPackedGoLiveBaseline();
 }
 
 /**

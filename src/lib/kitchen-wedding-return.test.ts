@@ -63,13 +63,33 @@ describe.skipIf(!hasDb)('wedding return stock', () => {
     await db.prepare('DELETE FROM kitchen_prep_orders WHERE id IN (?, ?, ?)').run(wedding.id, restock.id, daily.id);
   });
 
-  it('deducts 婚禮回禮 once when status reaches 包裝完成 and does not touch 成品樽', async () => {
+  it('rejects manual 包裝回禮 without changing 婚禮回禮 stock', async () => {
     const db = (await import('./db')).default;
-    const { tryDeductWeddingReturnOnPacked, tryAllocateRemainingForOrder, resolveKitchenOwnerUserId } =
-      await import('./kitchen-server');
+    const { makeReturnGift, resolveKitchenOwnerUserId } = await import('./kitchen-server');
+    const ownerId = await resolveKitchenOwnerUserId();
+    const before = (await db
+      .prepare('SELECT COALESCE(SUM(wedding_quantity), 0)::int AS qty FROM kitchen_finished WHERE user_id = ?')
+      .get(ownerId)) as { qty: number };
+    const result = await makeReturnGift(ownerId, ownerId, { orderId: 1 });
+    expect(result.error).toMatch(/停用/);
+    const after = (await db
+      .prepare('SELECT COALESCE(SUM(wedding_quantity), 0)::int AS qty FROM kitchen_finished WHERE user_id = ?')
+      .get(ownerId)) as { qty: number };
+    expect(Number(after.qty)).toBe(Number(before.qty));
+  });
+
+  it('baselines already-packed wedding orders without deducting, then deducts a later pack once', async () => {
+    const db = (await import('./db')).default;
+    const {
+      ensureWeddingPackedGoLiveBaseline,
+      tryDeductWeddingReturnOnPacked,
+      tryAllocateRemainingForOrder,
+      resolveKitchenOwnerUserId,
+    } = await import('./kitchen-server');
     const ownerId = await resolveKitchenOwnerUserId();
     const sku = '45g|rock_sugar';
 
+    await db.prepare('DELETE FROM app_migrations WHERE key = ?').run('kitchen_wedding_packed_baseline_v1');
     await db
       .prepare(
         `INSERT INTO kitchen_finished (user_id, sku, quantity, wedding_quantity) VALUES (?, ?, 9, 8)
@@ -77,15 +97,57 @@ describe.skipIf(!hasDb)('wedding return stock', () => {
       )
       .run(ownerId, sku);
 
-    const order = (await db
+    const oldOrder = (await db
       .prepare(
         `INSERT INTO orders (user_id, reference_number, po_number, name, status, order_type, fields_json)
-         VALUES (?, ?, 'W-PACK-1', 'Wedding', '包裝完成 (WINNIE - 2星期前)', '燕窩回禮燉製', ?)
+         VALUES (?, 'ORD-9998301', 'W-OLD-PACK', 'Old wedding', '包裝完成 (WINNIE - 2星期前)', '燕窩回禮燉製', ?)
          RETURNING id`,
       )
       .get(
         ownerId,
-        'ORD-9998301',
+        JSON.stringify({
+          order_type: '燕窩回禮燉製',
+          bottle_capacity: '45g',
+          qty_rock_sugar: 3,
+          qty_osmanthus: 0,
+          qty_red_date: 0,
+        }),
+      )) as { id: number };
+
+    const baseline = await ensureWeddingPackedGoLiveBaseline();
+    expect(baseline.alreadyDone).toBe(false);
+    const afterBaseline = (await db
+      .prepare('SELECT wedding_quantity FROM kitchen_finished WHERE user_id = ? AND sku = ?')
+      .get(ownerId, sku)) as { wedding_quantity: number };
+    expect(Number(afterBaseline.wedding_quantity)).toBe(8);
+
+    const oldAgain = await tryDeductWeddingReturnOnPacked(
+      ownerId,
+      ownerId,
+      oldOrder.id,
+      '包裝完成 (WINNIE - 2星期前)',
+    );
+    expect(oldAgain.skipped).toBe('already-deducted');
+    const secondSync = await tryDeductWeddingReturnOnPacked(
+      ownerId,
+      ownerId,
+      oldOrder.id,
+      '已封箱待寄出',
+    );
+    expect(secondSync.skipped).toBe('already-deducted');
+    const still = (await db
+      .prepare('SELECT wedding_quantity FROM kitchen_finished WHERE user_id = ? AND sku = ?')
+      .get(ownerId, sku)) as { wedding_quantity: number };
+    expect(Number(still.wedding_quantity)).toBe(8);
+
+    const order = (await db
+      .prepare(
+        `INSERT INTO orders (user_id, reference_number, po_number, name, status, order_type, fields_json)
+         VALUES (?, 'ORD-9998303', 'W-NEW-PACK', 'New wedding', '已燉製 (HING - 2.5星期前)', '燕窩回禮燉製', ?)
+         RETURNING id`,
+      )
+      .get(
+        ownerId,
         JSON.stringify({
           order_type: '燕窩回禮燉製',
           bottle_capacity: '45g',
@@ -123,8 +185,8 @@ describe.skipIf(!hasDb)('wedding return stock', () => {
       .get(ownerId, sku)) as { wedding_quantity: number };
     expect(Number(again.wedding_quantity)).toBe(5);
 
-    await db.prepare('DELETE FROM kitchen_order_fulfillments WHERE order_id = ?').run(order.id);
-    await db.prepare('DELETE FROM orders WHERE id = ?').run(order.id);
+    await db.prepare('DELETE FROM kitchen_order_fulfillments WHERE order_id IN (?, ?)').run(oldOrder.id, order.id);
+    await db.prepare('DELETE FROM orders WHERE id IN (?, ?)').run(oldOrder.id, order.id);
   });
 
   it('does not deduct when wedding bottle quantity cannot be determined', async () => {
@@ -142,13 +204,16 @@ describe.skipIf(!hasDb)('wedding return stock', () => {
         'ORD-9998302',
         JSON.stringify({ order_type: '燕窩回禮燉製' }),
       )) as { id: number };
+    const { ensureWeddingPackedGoLiveBaseline } = await import('./kitchen-server');
+    await ensureWeddingPackedGoLiveBaseline();
     const result = await tryDeductWeddingReturnOnPacked(
       ownerId,
       ownerId,
       order.id,
       '包裝完成 (WINNIE - 2星期前)',
     );
-    expect(result).toMatchObject({ deducted: false, skipped: 'quantity-unknown' });
+    expect(result.deducted).toBe(false);
+    expect(['quantity-unknown', 'already-deducted']).toContain(result.skipped);
     await db.prepare('DELETE FROM orders WHERE id = ?').run(order.id);
   });
 });

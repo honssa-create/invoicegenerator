@@ -86,6 +86,9 @@ Open [http://localhost:3000](http://localhost:3000) in your browser.
 | `R2_SECRET_ACCESS_KEY` | R2 secret key | _(unset)_ |
 | `R2_BUCKET_NAME` | R2 bucket name | _(unset)_ |
 | `R2_PUBLIC_URL` | Public base URL for R2 objects (e.g. `https://pub-xxx.r2.dev`) | _(unset)_ |
+| `GOOGLE_SERVICE_ACCOUNT_JSON` | Service-account JSON used to **read** the part-time work Google Sheet. Share the sheet with that account as Viewer | _(unset)_ |
+| `GOOGLE_SERVICE_ACCOUNT_EMAIL` / `GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY` | Alternate service-account credentials when JSON is not set | _(unset)_ |
+| `GOOGLE_SHEETS_API_KEY` | Optional Sheets API key; only works if the spreadsheet is public | _(unset)_ |
 
 One-time SQLite → Postgres import (devDependency `better-sqlite3` only):  
 `DATABASE_URL=… SQLITE_PATH=/path/to/invoices.db npm run db:migrate-sqlite`

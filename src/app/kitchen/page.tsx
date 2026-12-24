@@ -2242,14 +2242,6 @@ function KitchenPageContent() {
                     [
                       { key: '25g', title: '25g', match: (sku: string) => parseFinishedSku(sku)?.capacity === '25g' },
                       { key: '45g', title: '45g', match: (sku: string) => parseFinishedSku(sku)?.capacity === '45g' },
-                      {
-                        key: '75g',
-                        title: '75g',
-                        match: (sku: string) => {
-                          const cap = parseFinishedSku(sku)?.capacity;
-                          return cap === '75g' || cap === '75g_big_belly';
-                        },
-                      },
                     ] as const
                   ).map((group) => {
                     const rows = (state?.finished ?? []).filter((f) => group.match(f.sku));
@@ -2286,6 +2278,46 @@ function KitchenPageContent() {
                       </div>
                     );
                   })}
+                  {(() => {
+                    const flavorOrder = ['osmanthus', 'red_date', 'rock_sugar'] as const;
+                    const flavorLabel = { osmanthus: '桂花', red_date: '紅棗', rock_sugar: '冰糖' };
+                    const rows = flavorOrder.flatMap((flavor) => {
+                      const sku = `75g_big_belly|${flavor}`;
+                      const stock = (state?.finished ?? []).find((f) => f.sku === sku);
+                      if (!stock) return [];
+                      return [{ sku, label: `75g ${flavorLabel[flavor]}`, quantity: stock.quantity }];
+                    });
+                    if (rows.length === 0) return null;
+                    return (
+                      <div className="rounded-xl border border-gray-200 overflow-hidden">
+                        <div className="bg-gray-50 px-3 py-2 text-sm font-semibold text-gray-800">75g</div>
+                        <div className="divide-y divide-gray-100 px-3">
+                          {rows.map((f) => (
+                            <div key={f.sku} className="flex items-center gap-3 py-2">
+                              <label className="flex-1 min-w-0 text-sm text-gray-700">
+                                {f.label}
+                                <span className="text-gray-400 text-xs ml-2 tabular-nums">
+                                  庫存 {f.quantity}
+                                </span>
+                              </label>
+                              <input
+                                type="number"
+                                min={0}
+                                step={1}
+                                inputMode="numeric"
+                                value={spareInputs[f.sku] ?? ''}
+                                onChange={(e) =>
+                                  setSpareInputs((prev) => ({ ...prev, [f.sku]: e.target.value }))
+                                }
+                                placeholder="0"
+                                className="w-20 sm:w-24 min-h-[44px] border border-gray-200 rounded-lg px-3 py-2 text-sm text-right tabular-nums"
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
                   {(state?.finished ?? []).some((f) => {
                     const cap = parseFinishedSku(f.sku)?.capacity;
                     return cap !== '25g' && cap !== '45g' && cap !== '75g' && cap !== '75g_big_belly';

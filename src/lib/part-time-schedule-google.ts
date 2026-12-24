@@ -139,7 +139,7 @@ async function fetchViaSheetsApi(): Promise<ScheduleGrid> {
   const title = await resolveSheetTitle(token);
   const range = encodeURIComponent(`'${title.replace(/'/g, "''")}'!A:J`);
   const fields = encodeURIComponent(
-    'sheets(merges,data(rowData(values(formattedValue,effectiveFormat(backgroundColor,textFormat))),rowMetadata(hiddenByUser,pixelSize),columnMetadata(hiddenByUser,pixelSize)))',
+    'sheets(merges,data(rowData(values(formattedValue,textFormatRuns,effectiveFormat(backgroundColor,textFormat))),rowMetadata(hiddenByUser,pixelSize),columnMetadata(hiddenByUser,pixelSize)))',
   );
   const data = (await sheetsGet(
     `spreadsheets/${encodeURIComponent(spreadsheetId())}?includeGridData=true&ranges=${range}&fields=${fields}`,

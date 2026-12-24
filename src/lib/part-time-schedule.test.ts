@@ -9,6 +9,7 @@ import {
   parseScheduleGrid,
   canShowScheduleUpload,
   parseSheetsGridPayload,
+  scheduleRunsFromTextFormatRuns,
   scheduleDateLabels,
   scheduleGridsEqual,
   scheduleLabelRangeBodyIndexes,
@@ -213,6 +214,64 @@ describe('parseSheetsGridPayload', () => {
     expect(grid.rows[0][4]).toContain('PM1');
     expect(grid.rows[0][4]).toContain('PM2');
   });
+
+  it('keeps partial bold from textFormatRuns while the rest of the cell stays normal', () => {
+    const text = 'AM　一共 143 樽\n45g　紅棗 58';
+    const grid = parseSheetsGridPayload({
+      data: [
+        {
+          rowData: [
+            { values: [{ formattedValue: '日期' }] },
+            {
+              values: [
+                { formattedValue: '12月22日' },
+                { formattedValue: '二' },
+                { formattedValue: '' },
+                { formattedValue: '' },
+                { formattedValue: '' },
+                { formattedValue: '' },
+                { formattedValue: '' },
+                {
+                  formattedValue: text,
+                  effectiveFormat: { textFormat: { bold: false } },
+                  textFormatRuns: [
+                    { format: { bold: true } },
+                    { startIndex: 11, format: { bold: false } },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    const cell = grid.sheet?.table[1][7];
+    expect(cell?.bold).toBeUndefined();
+    expect(cell?.runs).toEqual([
+      { text: 'AM　一共 143 樽', bold: true },
+      { text: '\n45g　紅棗 58' },
+    ]);
+  });
+});
+
+describe('scheduleRunsFromTextFormatRuns', () => {
+  it('bolds PM1 and PM2 labels and leaves the order lines normal', () => {
+    const text = 'PM1\n#12178 - 桂花 x70 (45g)\n-\nPM2\n#12178 - 紅棗 x70 (45g)';
+    const runs = scheduleRunsFromTextFormatRuns(text, false, undefined, [
+      { format: { bold: true } },
+      { startIndex: 3, format: {} },
+      { startIndex: text.indexOf('PM2'), format: { bold: true } },
+      { startIndex: text.indexOf('PM2') + 3, format: {} },
+    ]);
+    expect(runs?.filter((run) => run.bold).map((run) => run.text)).toEqual(['PM1', 'PM2']);
+    expect(runs?.map((run) => run.text).join('')).toBe(text);
+  });
+
+  it('returns undefined when every run matches the whole-cell bold flag', () => {
+    expect(
+      scheduleRunsFromTextFormatRuns('日期', true, undefined, [{ format: { bold: true } }]),
+    ).toBeUndefined();
+  });
 });
 
 describe('todayScheduleLabel', () => {
@@ -328,6 +387,7 @@ describe('normalizeScheduleGrid', () => {
     expect(grid?.sheet?.hiddenColumns).toEqual([5, 6]);
     expect(grid?.sheet?.merges[0]).toEqual({ row: 0, col: 0, rowSpan: 1, colSpan: 8 });
     expect(grid?.sheet?.table[0][0].bold).toBe(true);
+    expect(grid?.sheet?.table[0][0].runs).toBeUndefined();
     expect(visibleColumnIndexes(grid!).map((index) => grid!.headers[index])).toEqual([
       '日期',
       '星期',
@@ -338,6 +398,74 @@ describe('normalizeScheduleGrid', () => {
       '人手',
       'Notes',
     ]);
+  });
+
+  it('keeps partial bold runs on upload and ignores runs that do not match the cell text', () => {
+    const text = 'PM1\n存貨75g桂花 52\n\nPM2\n待確認';
+    const grid = normalizeScheduleGrid({
+      ...uploaded,
+      sheet: {
+        ...uploaded.sheet,
+        table: [
+          [{ text: '👩🏻‍💻🎀 12月工作表', bold: true }],
+          [{ text: '日期', bg: '#fff2cc', bold: true }],
+          [
+            { text: '12月1日' },
+            { text: '二' },
+            { text: '' },
+            { text: '' },
+            {
+              text,
+              runs: [
+                { text: 'PM1', bold: true },
+                { text: '\n存貨75g桂花 52\n\n' },
+                { text: 'PM2', bold: true },
+                { text: '\n待確認', bold: true, fg: '#cc4125' },
+              ],
+            },
+          ],
+          [
+            { text: '12月24日' },
+            { text: '四' },
+            { text: '' },
+            { text: '' },
+            {
+              text: 'PM work',
+              runs: [{ text: 'mismatch', bold: true }],
+            },
+          ],
+        ],
+      },
+    });
+    expect(grid?.sheet?.table[2][4].runs?.map((run) => run.text).join('')).toBe(text);
+    expect(grid?.sheet?.table[2][4].runs?.some((run) => run.text.includes('待確認') && run.bold)).toBe(true);
+    expect(grid?.sheet?.table[3][4].runs).toBeUndefined();
+    expect(grid?.sheet?.table[3][4].text).toBe('PM work');
+  });
+
+  it('treats a copy that adds partial bold as changed content', () => {
+    const first = normalizeScheduleGrid(uploaded)!;
+    const withRuns = normalizeScheduleGrid({
+      ...uploaded,
+      sheet: {
+        ...uploaded.sheet,
+        table: [
+          [{ text: '👩🏻‍💻🎀 12月工作表', bold: true }],
+          [{ text: '日期', bg: '#fff2cc', bold: true }],
+          [
+            {
+              text: '12月1日',
+              runs: [
+                { text: '12月', bold: true },
+                { text: '1日' },
+              ],
+            },
+          ],
+          [{ text: '12月24日' }],
+        ],
+      },
+    })!;
+    expect(scheduleGridsEqual(first, withRuns)).toBe(false);
   });
 
   it('accepts a wrapped { grid } upload body', () => {

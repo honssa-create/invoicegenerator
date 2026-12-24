@@ -15,11 +15,28 @@ export interface ScheduleCellFormat {
   bold?: boolean;
 }
 
+/** One styled slice of a cell. Concatenated `text` values must equal the cell text. */
+export interface ScheduleTextRun {
+  text: string;
+  bold?: boolean;
+  fg?: string;
+}
+
 export interface ScheduleCell {
   text: string;
   bg?: string;
   fg?: string;
   bold?: boolean;
+  /** Partial formatting from Google Sheets textFormatRuns. Omitted on older copies. */
+  runs?: ScheduleTextRun[];
+}
+
+export interface SheetsTextFormatRun {
+  startIndex?: number;
+  format?: {
+    bold?: boolean;
+    foregroundColor?: { red?: number; green?: number; blue?: number };
+  };
 }
 
 export interface ScheduleMerge {
@@ -217,6 +234,7 @@ export interface SheetsGridPayload {
     rowData?: {
       values?: {
         formattedValue?: string;
+        textFormatRuns?: SheetsTextFormatRun[];
         effectiveFormat?: {
           backgroundColor?: { red?: number; green?: number; blue?: number };
           textFormat?: {
@@ -229,6 +247,59 @@ export interface SheetsGridPayload {
     rowMetadata?: { hiddenByUser?: boolean; pixelSize?: number }[];
     columnMetadata?: { hiddenByUser?: boolean; pixelSize?: number }[];
   }[];
+}
+
+function runStyleKey(run: ScheduleTextRun): string {
+  return `${run.bold ? '1' : '0'}|${run.fg || ''}`;
+}
+
+/**
+ * Convert Google Sheets textFormatRuns into cell runs.
+ * startIndex is a UTF-16 offset, matching JavaScript string indexes.
+ * Unspecified bold/color inherit the cell format. Returns undefined when the
+ * runs do not change bold or color inside the cell.
+ */
+export function scheduleRunsFromTextFormatRuns(
+  text: string,
+  cellBold: boolean,
+  cellFg: string | undefined,
+  textFormatRuns: SheetsTextFormatRun[] | undefined,
+): ScheduleTextRun[] | undefined {
+  if (!text || !Array.isArray(textFormatRuns) || textFormatRuns.length === 0) return undefined;
+
+  const runs: ScheduleTextRun[] = [];
+  const pushSlice = (slice: string, bold: boolean, fg: string | undefined) => {
+    if (!slice) return;
+    const next: ScheduleTextRun = { text: slice };
+    if (bold) next.bold = true;
+    if (fg && fg !== '#000000') next.fg = fg;
+    const prev = runs[runs.length - 1];
+    if (prev && runStyleKey(prev) === runStyleKey(next)) {
+      prev.text += next.text;
+      return;
+    }
+    runs.push(next);
+  };
+
+  const firstStart = Math.max(0, Math.min(text.length, textFormatRuns[0]?.startIndex ?? 0));
+  if (firstStart > 0) pushSlice(text.slice(0, firstStart), cellBold, cellFg);
+
+  for (let i = 0; i < textFormatRuns.length; i++) {
+    const run = textFormatRuns[i];
+    const start = Math.max(0, Math.min(text.length, run.startIndex ?? 0));
+    const rawEnd = i + 1 < textFormatRuns.length ? (textFormatRuns[i + 1].startIndex ?? text.length) : text.length;
+    const end = Math.max(start, Math.min(text.length, rawEnd));
+    const format = run.format ?? {};
+    const bold = typeof format.bold === 'boolean' ? format.bold : cellBold;
+    const fg = rgbToHex(format.foregroundColor) ?? cellFg;
+    pushSlice(text.slice(start, end), bold, fg);
+  }
+
+  if (runs.map((run) => run.text).join('') !== text) return undefined;
+  const hasPartialBold = runs.some((run) => Boolean(run.bold)) && runs.some((run) => !run.bold);
+  const hasPartialFg = runs.some((run) => (run.fg || '') !== (runs[0]?.fg || ''));
+  if (!hasPartialBold && !hasPartialFg) return undefined;
+  return runs;
 }
 
 /** Convert a Sheets API grid payload into the schedule grid used by the UI. */
@@ -247,6 +318,13 @@ export function parseSheetsGridPayload(payload: SheetsGridPayload, columnCount =
       if (bg) next.bg = bg;
       if (fg && fg !== '#000000') next.fg = fg;
       if (format?.textFormat?.bold) next.bold = true;
+      const runs = scheduleRunsFromTextFormatRuns(
+        next.text,
+        Boolean(format?.textFormat?.bold),
+        next.fg,
+        cell.textFormatRuns,
+      );
+      if (runs) next.runs = runs;
       cells.push(next);
     }
     return cells;
@@ -567,6 +645,22 @@ function asScheduleText(value: unknown): string {
   return String(value);
 }
 
+function normalizeSheetRuns(value: unknown, text: string): ScheduleTextRun[] | undefined {
+  if (!Array.isArray(value) || value.length === 0) return undefined;
+  const runs: ScheduleTextRun[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return undefined;
+    const raw = item as Record<string, unknown>;
+    const next: ScheduleTextRun = { text: asScheduleText(raw.text) };
+    if (raw.bold === true) next.bold = true;
+    if (typeof raw.fg === 'string' && raw.fg) next.fg = raw.fg;
+    runs.push(next);
+  }
+  if (runs.map((run) => run.text).join('') !== text) return undefined;
+  if (!runs.some((run) => run.bold || run.fg)) return undefined;
+  return runs;
+}
+
 function normalizeSheetCell(value: unknown): ScheduleCell {
   if (value && typeof value === 'object' && !Array.isArray(value)) {
     const cell = value as Record<string, unknown>;
@@ -574,6 +668,8 @@ function normalizeSheetCell(value: unknown): ScheduleCell {
     if (typeof cell.bg === 'string' && cell.bg) next.bg = cell.bg;
     if (typeof cell.fg === 'string' && cell.fg) next.fg = cell.fg;
     if (cell.bold === true) next.bold = true;
+    const runs = normalizeSheetRuns(cell.runs, next.text);
+    if (runs) next.runs = runs;
     return next;
   }
   return { text: asScheduleText(value) };
@@ -659,6 +755,15 @@ function canonicalSheet(sheet: ScheduleSheetLayout | undefined) {
         ...(cell.bg ? { bg: cell.bg } : {}),
         ...(cell.fg ? { fg: cell.fg } : {}),
         ...(cell.bold ? { bold: true } : {}),
+        ...(cell.runs?.length
+          ? {
+              runs: cell.runs.map((run) => ({
+                text: run.text,
+                ...(run.bold ? { bold: true } : {}),
+                ...(run.fg ? { fg: run.fg } : {}),
+              })),
+            }
+          : {}),
       })),
     ),
   };

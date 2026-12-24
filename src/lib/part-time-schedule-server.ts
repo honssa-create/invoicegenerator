@@ -3,7 +3,9 @@ import { resolveKitchenOwnerUserId } from './kitchen-server';
 import {
   PART_TIME_SCHEDULE_SHEET_GID,
   hongKongClock,
+  normalizeScheduleGrid,
   parseScheduleGrid,
+  scheduleGridsEqual,
   snapshotSlotAt,
   type ScheduleGrid,
   type SnapshotSlot,
@@ -19,6 +21,13 @@ export interface ScheduleSnapshotSummary {
 }
 
 export interface ScheduleSnapshot extends ScheduleSnapshotSummary {
+  grid: ScheduleGrid;
+}
+
+export interface ScheduleCopyWriteResult {
+  stored: boolean;
+  unchanged: boolean;
+  snapshot: ScheduleSnapshotSummary;
   grid: ScheduleGrid;
 }
 
@@ -40,15 +49,9 @@ function hkNowStamp(): string {
 
 function parsePayload(raw: string): ScheduleGrid {
   try {
-    const parsed = JSON.parse(raw) as ScheduleGrid;
-    if (parsed && Array.isArray(parsed.headers) && Array.isArray(parsed.rows)) {
-      return {
-        title: parsed.title || '',
-        headers: parsed.headers.map(String),
-        rows: parsed.rows.map((row) => (Array.isArray(row) ? row.map(String) : [])),
-        sheet: parsed.sheet,
-      };
-    }
+    const parsed = JSON.parse(raw) as unknown;
+    const grid = normalizeScheduleGrid(parsed);
+    if (grid) return grid;
   } catch {
     /* fall through */
   }
@@ -81,6 +84,21 @@ export async function listScheduleSnapshots(ownerId: number): Promise<ScheduleSn
   return rows.map(toSummary);
 }
 
+export async function getScheduleSnapshotById(
+  ownerId: number,
+  id: number,
+): Promise<ScheduleSnapshot | null> {
+  const row = (await db
+    .prepare(
+      `SELECT id, snapshot_date, slot, captured_at, title, payload_json
+       FROM part_time_schedule_snapshots
+       WHERE user_id = ? AND id = ?`,
+    )
+    .get(ownerId, id)) as SnapshotRow | undefined;
+  if (!row) return null;
+  return { ...toSummary(row), grid: parsePayload(row.payload_json) };
+}
+
 export async function getScheduleSnapshot(
   ownerId: number,
   snapshotDate: string,
@@ -90,7 +108,9 @@ export async function getScheduleSnapshot(
     .prepare(
       `SELECT id, snapshot_date, slot, captured_at, title, payload_json
        FROM part_time_schedule_snapshots
-       WHERE user_id = ? AND snapshot_date = ? AND slot = ?`,
+       WHERE user_id = ? AND snapshot_date = ? AND slot = ?
+       ORDER BY id DESC
+       LIMIT 1`,
     )
     .get(ownerId, snapshotDate, slot)) as SnapshotRow | undefined;
   if (!row) return null;
@@ -103,12 +123,75 @@ export async function getLatestScheduleSnapshot(ownerId: number): Promise<Schedu
       `SELECT id, snapshot_date, slot, captured_at, title, payload_json
        FROM part_time_schedule_snapshots
        WHERE user_id = ?
-       ORDER BY snapshot_date DESC, slot DESC, id DESC
+       ORDER BY id DESC
        LIMIT 1`,
     )
     .get(ownerId)) as SnapshotRow | undefined;
   if (!row) return null;
   return { ...toSummary(row), grid: parsePayload(row.payload_json) };
+}
+
+async function insertScheduleSnapshot(
+  ownerId: number,
+  grid: ScheduleGrid,
+  snapshotDate: string,
+  slot: SnapshotSlot,
+  capturedAt = hkNowStamp(),
+): Promise<ScheduleSnapshot> {
+  const inserted = (await db
+    .prepare(
+      `INSERT INTO part_time_schedule_snapshots
+         (user_id, snapshot_date, slot, captured_at, title, sheet_gid, payload_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       RETURNING id, snapshot_date, slot, captured_at, title, payload_json`,
+    )
+    .get(
+      ownerId,
+      snapshotDate,
+      slot,
+      capturedAt,
+      grid.title,
+      PART_TIME_SCHEDULE_SHEET_GID,
+      JSON.stringify(grid),
+    )) as SnapshotRow | undefined;
+  if (!inserted) throw new Error('Snapshot was not stored');
+  return { ...toSummary(inserted), grid };
+}
+
+/**
+ * Store a new copy only when the content differs from the latest saved copy.
+ * Older rows are never updated or deleted.
+ */
+export async function saveScheduleCopyIfChanged(
+  ownerId: number,
+  grid: ScheduleGrid,
+  snapshotDate?: string,
+  slot?: SnapshotSlot,
+  capturedAt = hkNowStamp(),
+): Promise<ScheduleCopyWriteResult> {
+  const latest = await getLatestScheduleSnapshot(ownerId);
+  if (latest && scheduleGridsEqual(latest.grid, grid)) {
+    return {
+      stored: false,
+      unchanged: true,
+      snapshot: latest,
+      grid: latest.grid,
+    };
+  }
+  const current = snapshotSlotAt();
+  const snapshot = await insertScheduleSnapshot(
+    ownerId,
+    grid,
+    snapshotDate ?? current.snapshotDate,
+    slot ?? current.slot,
+    capturedAt,
+  );
+  return {
+    stored: true,
+    unchanged: false,
+    snapshot,
+    grid: snapshot.grid,
+  };
 }
 
 export async function saveScheduleSnapshot(
@@ -118,40 +201,37 @@ export async function saveScheduleSnapshot(
   slot: SnapshotSlot,
   capturedAt = hkNowStamp(),
 ): Promise<ScheduleSnapshotSummary> {
-  await db
-    .prepare(
-      `INSERT INTO part_time_schedule_snapshots
-         (user_id, snapshot_date, slot, captured_at, title, sheet_gid, payload_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (user_id, snapshot_date, slot) DO UPDATE SET
-         captured_at = EXCLUDED.captured_at,
-         title = EXCLUDED.title,
-         payload_json = EXCLUDED.payload_json`,
-    )
-    .run(
-      ownerId,
-      snapshotDate,
-      slot,
-      capturedAt,
-      grid.title,
-      PART_TIME_SCHEDULE_SHEET_GID,
-      JSON.stringify(grid),
-    );
+  const result = await saveScheduleCopyIfChanged(ownerId, grid, snapshotDate, slot, capturedAt);
+  return result.snapshot;
+}
 
-  const saved = await getScheduleSnapshot(ownerId, snapshotDate, slot);
-  if (!saved) throw new Error('Snapshot was not stored');
-  return saved;
+export async function uploadScheduleCopy(
+  ownerId: number,
+  input: unknown,
+): Promise<ScheduleCopyWriteResult> {
+  const grid = normalizeScheduleGrid(input);
+  if (!grid) {
+    throw new ScheduleSheetError('Upload a schedule copy with title, headers, and rows', 400);
+  }
+  return saveScheduleCopyIfChanged(ownerId, grid);
 }
 
 export async function captureScheduleSnapshot(ownerId?: number): Promise<{
   ownerId: number;
   snapshot: ScheduleSnapshotSummary;
+  stored: boolean;
+  unchanged: boolean;
 }> {
   const resolvedOwner = ownerId ?? (await scheduleOwnerUserId());
   const grid = await fetchLiveScheduleGrid();
   const { snapshotDate, slot } = snapshotSlotAt();
-  const snapshot = await saveScheduleSnapshot(resolvedOwner, grid, snapshotDate, slot);
-  return { ownerId: resolvedOwner, snapshot };
+  const result = await saveScheduleCopyIfChanged(resolvedOwner, grid, snapshotDate, slot);
+  return {
+    ownerId: resolvedOwner,
+    snapshot: result.snapshot,
+    stored: result.stored,
+    unchanged: result.unchanged,
+  };
 }
 
 export async function loadLiveOrFallback(ownerId: number): Promise<{

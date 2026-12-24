@@ -34,6 +34,9 @@ interface ScheduleResponse {
   snapshot: SnapshotSummary | null;
   snapshots: SnapshotSummary[];
   grid: ScheduleGrid;
+  canUpload?: boolean;
+  stored?: boolean;
+  unchanged?: boolean;
   error?: string;
 }
 
@@ -68,13 +71,18 @@ export default function PartTimeScheduleView() {
   const [snapshotSlot, setSnapshotSlot] = useState<SnapshotSlot | ''>('');
   const [viewingSnapshot, setViewingSnapshot] = useState(false);
   const [showHiddenRows, setShowHiddenRows] = useState(true);
+  const [snapshotId, setSnapshotId] = useState('');
+  const [uploadBusy, setUploadBusy] = useState(false);
+  const [uploadMessage, setUploadMessage] = useState('');
   const fieldClass =
     'w-full min-h-[44px] rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-brand-500';
 
-  const load = useCallback(async (date?: string, slot?: string) => {
+  const load = useCallback(async (date?: string, slot?: string, id?: string) => {
     setError('');
     const params = new URLSearchParams();
-    if (date && slot) {
+    if (id) {
+      params.set('id', id);
+    } else if (date && slot) {
       params.set('date', date);
       params.set('slot', slot);
     }
@@ -106,9 +114,13 @@ export default function PartTimeScheduleView() {
 
   const slotsForDate = useMemo(() => {
     if (!snapshotDate) return [] as SnapshotSlot[];
-    return (data?.snapshots || [])
-      .filter((row) => row.snapshotDate === snapshotDate)
-      .map((row) => row.slot);
+    return Array.from(
+      new Set(
+        (data?.snapshots || [])
+          .filter((row) => row.snapshotDate === snapshotDate)
+          .map((row) => row.slot),
+      ),
+    );
   }, [data, snapshotDate]);
 
   const grid = data?.grid;
@@ -159,6 +171,18 @@ export default function PartTimeScheduleView() {
     : DEFAULT_SCHEDULE_COLUMN_WIDTHS;
 
   const openSnapshot = async () => {
+    if (snapshotId) {
+      setLoading(true);
+      setViewingSnapshot(true);
+      try {
+        await load(undefined, undefined, snapshotId);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : '無法載入副本');
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
     if (!snapshotDate || !snapshotSlot) return;
     setLoading(true);
     setViewingSnapshot(true);
@@ -176,12 +200,41 @@ export default function PartTimeScheduleView() {
     setViewingSnapshot(false);
     setSnapshotDate('');
     setSnapshotSlot('');
+    setSnapshotId('');
     try {
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : '無法載入兼職工作表');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const uploadCopy = async (file: File | null) => {
+    if (!file) return;
+    setUploadBusy(true);
+    setUploadMessage('');
+    setError('');
+    try {
+      const form = new FormData();
+      form.set('file', file);
+      const res = await fetch('/api/part-time-schedule', { method: 'POST', body: form });
+      const body = (await res.json().catch(() => ({}))) as ScheduleResponse;
+      if (!res.ok) throw new Error(body.error || '無法儲存副本');
+      setData(body);
+      setViewingSnapshot(false);
+      setSnapshotDate('');
+      setSnapshotSlot('');
+      setSnapshotId('');
+      setUploadMessage(
+        body.unchanged
+          ? bi('The latest saved copy already matches this file. Older copies were kept.', '最新副本內容相同，沒有取代顯示中的副本。舊副本仍保留。')
+          : bi('Saved a new copy. The schedule now shows this upload.', '已儲存新副本。工作表現在顯示這次上載。'),
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '無法儲存副本');
+    } finally {
+      setUploadBusy(false);
     }
   };
 
@@ -215,6 +268,25 @@ export default function PartTimeScheduleView() {
           >
             {bi('Latest sheet', '最新工作表')}
           </button>
+          <label className="text-sm text-gray-700">
+            <span className="mb-1 block">{bi('Saved copy', '已儲存副本')}</span>
+            <select
+              className={`${fieldClass} min-w-[16rem]`}
+              value={snapshotId}
+              onChange={(event) => {
+                setSnapshotId(event.target.value);
+                setSnapshotDate('');
+                setSnapshotSlot('');
+              }}
+            >
+              <option value="">{bi('Choose a saved copy', '選擇已儲存副本')}</option>
+              {(data?.snapshots || []).map((row) => (
+                <option key={row.id} value={String(row.id)}>
+                  #{row.id} · {row.snapshotDate} {row.slot} · {row.capturedAt}
+                </option>
+              ))}
+            </select>
+          </label>
           <label className="text-sm text-gray-700">
             <span className="mb-1 block">{bi('Saved copy date', '副本日期')}</span>
             <select
@@ -252,7 +324,7 @@ export default function PartTimeScheduleView() {
           <button
             type="button"
             className="btn border border-gray-300 bg-white text-gray-800 hover:bg-gray-50 disabled:opacity-50"
-            disabled={!snapshotDate || !snapshotSlot}
+            disabled={!snapshotId && (!snapshotDate || !snapshotSlot)}
             onClick={() => void openSnapshot()}
           >
             {bi('Open saved copy', '開啟已儲存副本')}
@@ -305,6 +377,32 @@ export default function PartTimeScheduleView() {
         )}
       </p>
 
+      {data?.canUpload && (
+        <div className="mb-4 rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
+          <p className="mb-2 text-sm text-gray-700">
+            {bi(
+              'Admin upload: store a JSON copy of the sheet. A new file replaces the displayed copy only when the content changed. Older copies stay available.',
+              '管理員上載：儲存工作表 JSON 副本。內容有更改先會取代顯示中的副本。舊副本會保留。',
+            )}
+          </p>
+          <label className="text-sm text-gray-700">
+            <span className="mb-1 block">{bi('Upload schedule JSON', '上載工作表 JSON')}</span>
+            <input
+              type="file"
+              accept="application/json,.json"
+              disabled={uploadBusy}
+              onChange={(event) => {
+                const file = event.target.files?.[0] ?? null;
+                event.target.value = '';
+                void uploadCopy(file);
+              }}
+            />
+          </label>
+          {uploadBusy && <p className="mt-2 text-sm text-gray-500">{bi('Saving copy…', '正在儲存副本…')}</p>}
+          {uploadMessage && <p className="mt-2 text-sm text-green-800">{uploadMessage}</p>}
+        </div>
+      )}
+
       {data?.source === 'snapshot' && (
         <p className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
           {viewingSnapshot || data.snapshot
@@ -313,7 +411,9 @@ export default function PartTimeScheduleView() {
                 `正在顯示已儲存副本 ${data.snapshot?.snapshotDate ?? ''} ${data.snapshot?.slot ?? ''}（香港時間）。`,
               )
             : null}
-          {data.liveError ? ` ${data.liveError}` : ''}
+          {data.liveError
+            ? ` ${bi('The live Google Sheet could not be read, so this saved copy is shown.', '未能讀取網上工作表，因此顯示已儲存副本。')}`
+            : ''}
         </p>
       )}
 

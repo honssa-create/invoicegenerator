@@ -464,3 +464,119 @@ export function isCoveredByMerge(merges: ScheduleMerge[], row: number, col: numb
       !(row === merge.row && col === merge.col),
   );
 }
+
+function asScheduleText(value: unknown): string {
+  if (value == null) return '';
+  return String(value);
+}
+
+function normalizeSheetCell(value: unknown): ScheduleCell {
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    const cell = value as Record<string, unknown>;
+    const next: ScheduleCell = { text: asScheduleText(cell.text) };
+    if (typeof cell.bg === 'string' && cell.bg) next.bg = cell.bg;
+    if (typeof cell.fg === 'string' && cell.fg) next.fg = cell.fg;
+    if (cell.bold === true) next.bold = true;
+    return next;
+  }
+  return { text: asScheduleText(value) };
+}
+
+function normalizeSheetLayout(value: unknown): ScheduleSheetLayout | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const sheet = value as Record<string, unknown>;
+  if (!Array.isArray(sheet.table)) return undefined;
+  const table = sheet.table.map((row) => (Array.isArray(row) ? row.map(normalizeSheetCell) : []));
+  const columnWidths = Array.isArray(sheet.columnWidths)
+    ? sheet.columnWidths.map((width) => {
+        const parsed = Number(width);
+        return Number.isFinite(parsed) && parsed > 0 ? parsed : 100;
+      })
+    : [];
+  const hiddenColumns = Array.isArray(sheet.hiddenColumns)
+    ? sheet.hiddenColumns.map(Number).filter((index) => Number.isInteger(index) && index >= 0)
+    : [];
+  const hiddenRows = Array.isArray(sheet.hiddenRows) ? sheet.hiddenRows.map(Boolean) : table.map(() => false);
+  const merges = Array.isArray(sheet.merges)
+    ? sheet.merges
+        .map((merge) => {
+          if (!merge || typeof merge !== 'object') return null;
+          const item = merge as Record<string, unknown>;
+          const row = Number(item.row);
+          const col = Number(item.col);
+          const rowSpan = Number(item.rowSpan);
+          const colSpan = Number(item.colSpan);
+          if (![row, col, rowSpan, colSpan].every((part) => Number.isFinite(part))) return null;
+          return {
+            row,
+            col,
+            rowSpan: Math.max(1, rowSpan),
+            colSpan: Math.max(1, colSpan),
+          };
+        })
+        .filter((merge): merge is ScheduleMerge => Boolean(merge))
+    : [];
+  return { columnWidths, hiddenColumns, hiddenRows, merges, table };
+}
+
+/** Accept a raw ScheduleGrid or `{ grid: ScheduleGrid }` upload body. */
+export function unwrapScheduleUpload(input: unknown): unknown {
+  if (!input || typeof input !== 'object') return input;
+  const raw = input as Record<string, unknown>;
+  if (raw.grid && typeof raw.grid === 'object' && !Array.isArray(raw.headers)) {
+    return raw.grid;
+  }
+  return input;
+}
+
+/** Validate and coerce an uploaded schedule copy. Returns null when the payload is unusable. */
+export function normalizeScheduleGrid(input: unknown): ScheduleGrid | null {
+  const source = unwrapScheduleUpload(input);
+  if (!source || typeof source !== 'object') return null;
+  const raw = source as Record<string, unknown>;
+  if (!Array.isArray(raw.headers) || !Array.isArray(raw.rows) || raw.headers.length === 0) {
+    return null;
+  }
+  const grid: ScheduleGrid = {
+    title: asScheduleText(raw.title),
+    headers: raw.headers.map(asScheduleText),
+    rows: raw.rows.map((row) => (Array.isArray(row) ? row.map(asScheduleText) : [])),
+  };
+  const sheet = normalizeSheetLayout(raw.sheet);
+  if (sheet) grid.sheet = sheet;
+  const hasBody = grid.rows.some((row) => row.some((cell) => cell.trim() !== ''));
+  if (!hasBody && !grid.title.trim()) return null;
+  return grid;
+}
+
+function canonicalSheet(sheet: ScheduleSheetLayout | undefined) {
+  if (!sheet) return null;
+  return {
+    columnWidths: sheet.columnWidths,
+    hiddenColumns: sheet.hiddenColumns,
+    hiddenRows: sheet.hiddenRows,
+    merges: sheet.merges,
+    table: sheet.table.map((row) =>
+      row.map((cell) => ({
+        text: cell.text || '',
+        ...(cell.bg ? { bg: cell.bg } : {}),
+        ...(cell.fg ? { fg: cell.fg } : {}),
+        ...(cell.bold ? { bold: true } : {}),
+      })),
+    ),
+  };
+}
+
+/** Stable content key used to skip unchanged uploads. */
+export function scheduleGridContentKey(grid: ScheduleGrid): string {
+  return JSON.stringify({
+    title: grid.title || '',
+    headers: grid.headers,
+    rows: grid.rows,
+    sheet: canonicalSheet(grid.sheet),
+  });
+}
+
+export function scheduleGridsEqual(left: ScheduleGrid, right: ScheduleGrid): boolean {
+  return scheduleGridContentKey(left) === scheduleGridContentKey(right);
+}

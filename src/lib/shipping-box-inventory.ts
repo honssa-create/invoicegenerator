@@ -1,5 +1,5 @@
 /**
- * Kitchen → 庫存 product table.
+ * Product inventory table (產品庫存) shown on Stocks and Stock Planning.
  *
  * Rows are the four shipping outer boxes plus any other product the kitchen adds.
  * Shipping-box Need comes from processing Nestiee orders and is not overwritten.

@@ -548,8 +548,8 @@ function KitchenPageContent() {
       .join('；');
     const ok = confirm(
       bi(
-        `${errorMessage || 'Not enough finished bottles to pack gift boxes.'}\n\nCreate a restock prep order for:\n${summary}?`,
-        `${errorMessage || '成品樽不足，無法包裝禮盒。'}\n\n是否建立補充存貨備料單？\n${summary}`
+        `${errorMessage || 'Not enough stock to pack gift boxes.'}\n\nCreate a restock prep order for:\n${summary}?`,
+        `${errorMessage || '存貨不足，無法包裝禮盒。'}\n\n是否建立補充存貨備料單？\n${summary}`
       )
     );
     if (ok) {
@@ -955,7 +955,7 @@ function KitchenPageContent() {
 
   const submitSpare = async () => {
     if (!spareOrderNumber.trim()) {
-      setSpareOrderError('請輸入訂單號碼，先記得呢批備品係邊張單用。');
+      setSpareOrderError('請輸入訂單號碼，先記得呢批存貨係邊張單用。');
       return;
     }
     setSpareOrderError('');
@@ -976,7 +976,7 @@ function KitchenPageContent() {
       }
       applyKitchenState(data.state);
       setModal(null);
-      flash(bi('Spare quantity recorded', '備品數量已入帳'));
+      flash(bi('Wedding add-on stock deduction recorded', '婚禮加單扣存貨已入帳'));
     } finally {
       setBusy(false);
     }
@@ -1168,7 +1168,7 @@ function KitchenPageContent() {
           <div>
             <h2 className="font-semibold text-gray-900">{bi('Inventory', '庫存')}</h2>
             <p className="text-sm text-gray-500 mt-0.5">
-              {bi('Gift boxes · products · finished bottles · raw materials', '禮盒 · 產品 · 成品樽 · 原料')}
+              {bi('Gift boxes · products · stock · raw materials', '禮盒 · 產品 · 存貨 · 原料')}
             </p>
           </div>
           <span className="text-gray-400 text-lg shrink-0" aria-hidden>
@@ -1295,7 +1295,7 @@ function KitchenPageContent() {
 
         <div className="bg-white rounded-xl border border-gray-200 p-5 lg:col-span-1">
           <h2 className="font-semibold text-gray-900 mb-3">
-            {bi('Finished bottles', '成品樽')}
+            {bi('Stock', '存貨')}
           </h2>
           <p className="text-xs text-gray-500 mb-2">
             {bi(
@@ -1591,7 +1591,7 @@ function KitchenPageContent() {
           }}
           className="min-h-[44px] px-4 py-3 rounded-xl bg-green-600 text-white text-sm font-medium hover:bg-green-700"
         >
-          備品數量
+          婚禮加單扣存貨
         </TapButton>
       </div>
 
@@ -2015,7 +2015,7 @@ function KitchenPageContent() {
                   </div>
                 ) : (
                   <div className="border rounded-lg p-3 mb-4 space-y-2 text-sm">
-                    <div className="font-medium text-gray-700">消耗（包裝用成品樽/原料）</div>
+                    <div className="font-medium text-gray-700">消耗（包裝用存貨/原料）</div>
                     {giftType.startsWith('sui_xin') && (
                       <p className="text-xs text-gray-500">
                         預設換算：每份頂級乾燕餅 = {SUI_XIN_YAN_BING_G}g 燕餅、每份燕窩冰糖 ={' '}
@@ -2174,9 +2174,9 @@ function KitchenPageContent() {
 
             {modal === 'spare' && (
               <>
-                <h3 className="text-lg font-semibold mb-2">備品數量</h3>
+                <h3 className="text-lg font-semibold mb-2">婚禮加單扣存貨</h3>
                 <p className="text-sm text-gray-500 mb-4">
-                  收工前輸入拎走的備品樽數，會從成品樽庫存扣除。包裝禮盒數量請用「包裝禮盒」。
+                  婚禮加單時，輸入拎走嘅存貨樽數，會從存貨扣除。包裝禮盒數量請用「包裝禮盒」。
                 </p>
                 <div
                   className={`mb-4 rounded-xl border-2 p-3 sm:p-4 ${
@@ -2190,7 +2190,7 @@ function KitchenPageContent() {
                     <span className="ml-2 text-xs font-medium text-amber-800">必填</span>
                   </label>
                   <p className="text-xs text-gray-600 mb-2">
-                    呢批備品係邊張單用？請先填訂單號碼，再入樽數。
+                    呢批存貨係邊張單用？請先填訂單號碼，再入樽數。
                   </p>
                   <input
                     id="spare-order-number"

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseSpareTakenLines } from './kitchen';
+import { displayKitchenStockWording, parseSpareTakenLines } from './kitchen';
 
 const SKUS = ['25g|osmanthus', '45g|rock_sugar', '75g_big_belly|osmanthus'];
 
@@ -20,18 +20,23 @@ describe('parseSpareTakenLines', () => {
 
   it('rejects a negative spare quantity', () => {
     const parsed = parseSpareTakenLines([{ sku: '25g|osmanthus', qty: -1 }], SKUS);
-    expect(parsed.error).toBe('備品數量不可為負');
+    expect(parsed.error).toBe('婚禮加單扣存貨數量不可為負');
     expect(parsed.lines).toEqual([]);
   });
 
   it('rejects an unknown finished-bottle SKU', () => {
     const parsed = parseSpareTakenLines([{ sku: 'not-a-sku', qty: 1 }], SKUS);
-    expect(parsed.error).toBe('未知成品樽：not-a-sku');
+    expect(parsed.error).toBe('未知存貨：not-a-sku');
   });
 
   it('requires at least one spare quantity', () => {
     const parsed = parseSpareTakenLines([{ sku: '25g|osmanthus', qty: 0 }], SKUS);
-    expect(parsed.error).toBe('請至少輸入一項備品數量');
+    expect(parsed.error).toBe('請至少輸入一項婚禮加單扣存貨數量');
+  });
+
+  it('shows older 備品數量 history as 婚禮加單扣存貨 and 成品樽 as 存貨', () => {
+    expect(displayKitchenStockWording('備品數量')).toBe('婚禮加單扣存貨');
+    expect(displayKitchenStockWording('從成品樽扣除')).toBe('從存貨扣除');
   });
 });
 
@@ -61,7 +66,7 @@ describe.skipIf(!hasDb)('recordSpareTaken', () => {
       lines: [{ sku, qty: 99 }],
       orderNumber: 'W-SPARE-1',
     });
-    expect(short.error).toMatch(/成品不足/);
+    expect(short.error).toMatch(/存貨不足/);
 
     const result = await recordSpareTaken(ownerId, ownerId, {
       lines: [{ sku, qty: 3 }],

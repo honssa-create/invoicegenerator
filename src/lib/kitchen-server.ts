@@ -2,6 +2,7 @@ import db from './db';
 import {
   RAW_MATERIAL_ALIASES,
   KITCHEN_ACTION_LABELS,
+  displayKitchenStockWording,
   parseSpareTakenLines,
   roundRawQty,
   formatRawQty,
@@ -656,7 +657,7 @@ export async function loadKitchenMovements(userId: number): Promise<KitchenMovem
       action,
       actionLabel: KITCHEN_ACTION_LABELS[action] || r.action,
       voidedActionLabel: null,
-      summary,
+      summary: displayKitchenStockWording(summary),
       orderId: r.order_id,
       createdAt: r.created_at,
       createdBy: r.created_by,
@@ -1188,7 +1189,7 @@ export async function makeGiftBox(
     if (line.kind === 'finished') {
       if ((stock.finished[line.sku] || 0) < line.qty) {
         finishedShort.push(
-          `成品不足：${skuLabel(line.sku, catalog)}（需要 ${line.qty}，現有 ${stock.finished[line.sku] || 0}）`
+          `存貨不足：${skuLabel(line.sku, catalog)}（需要 ${line.qty}，現有 ${stock.finished[line.sku] || 0}）`
         );
       }
     } else {
@@ -1682,7 +1683,7 @@ export async function recordSpareTaken(
     const have = stock.finished[line.sku] || 0;
     if (have < line.qty) {
       return {
-        error: `成品不足：${skuLabel(line.sku, catalog)}（需要 ${line.qty}，現有 ${have}）`,
+        error: `存貨不足：${skuLabel(line.sku, catalog)}（需要 ${line.qty}，現有 ${have}）`,
       };
     }
     finishedDeltas.push({ sku: line.sku, delta: -line.qty });

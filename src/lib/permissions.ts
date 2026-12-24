@@ -23,7 +23,7 @@ export const PERMISSION_SECTIONS = [
   { key: 'rental_meters', label: 'Meter Readings 水電錶紀錄', navHref: '/rentals/meters' },
   { key: 'expenses', label: 'Expenses 支出', navHref: '/expenses' },
   { key: 'part_time', label: 'Part-time 兼職出勤', navHref: '/part-time' },
-  { key: 'part_time_schedule', label: 'Part-time Schedule 兼職工作表', navHref: '/part-time-schedule' },
+  { key: 'part_time_schedule', label: '燉製排程', navHref: '/part-time-schedule' },
   { key: 'accounting', label: 'Accounting 會計', navHref: '/accounting' },
   { key: 'reconciliation', label: 'Reconciliation 對帳', navHref: '/reconciliation' },
   { key: 'payment_ledger', label: 'Payment Ledger 入帳紀錄', navHref: '/payment-ledger' },

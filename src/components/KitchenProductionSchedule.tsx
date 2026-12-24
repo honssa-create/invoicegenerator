@@ -242,15 +242,21 @@ export default function KitchenProductionSchedule(props: KitchenProductionSchedu
           <thead>
             <tr className="text-left text-gray-500 border-b">
               <th className="py-2 pr-2">{bi('Product', '產品')}</th>
-              <th className="py-2 pr-2 text-right">
+              <th className="py-2 pr-2 text-right whitespace-nowrap">
                 <span
                   className="inline-flex items-center justify-end gap-1 cursor-help"
-                  title={bi(
-                    'Loose bottle stock by capacity & flavor (gift-box bottles excluded)',
-                    '單樽現貨庫存（按容量口味；禮盒內樽數不計入此欄）',
-                  )}
+                  title="用於禮盒或回禮奇單的庫存"
                 >
-                  {bi('Stock', '庫存')}
+                  日常庫存
+                  <span className="text-gray-400 text-xs leading-none" aria-hidden="true">ⓘ</span>
+                </span>
+              </th>
+              <th className="py-2 pr-2 text-right whitespace-nowrap">
+                <span
+                  className="inline-flex items-center justify-end gap-1 cursor-help"
+                  title="根據回禮訂單燉製的庫存, 不可用作禮盒訂單"
+                >
+                  回禮庫存
                   <span className="text-gray-400 text-xs leading-none" aria-hidden="true">ⓘ</span>
                 </span>
               </th>
@@ -263,18 +269,6 @@ export default function KitchenProductionSchedule(props: KitchenProductionSchedu
                   )}
                 >
                   {bi('Demand', '需求')}
-                  <span className="text-gray-400 text-xs leading-none" aria-hidden="true">ⓘ</span>
-                </span>
-              </th>
-              <th className="py-2 pr-2 text-right">
-                <span
-                  className="inline-flex items-center justify-end gap-1 cursor-help"
-                  title={bi(
-                    'Defective bottles — not counted as usable stock for shortfall',
-                    '次貨樽數，不計入可用庫存',
-                  )}
-                >
-                  {bi('Defective', '次貨')}
                   <span className="text-gray-400 text-xs leading-none" aria-hidden="true">ⓘ</span>
                 </span>
               </th>
@@ -297,16 +291,14 @@ export default function KitchenProductionSchedule(props: KitchenProductionSchedu
           </thead>
           <tbody>
             {(displaySchedule?.rows ?? schedule?.rows ?? []).map((row) => {
-              const defectQty = defects[row.product] ?? 0;
               const defectiveQty = Math.max(0, Math.floor(Number(defectiveByProduct[row.product]) || 0));
+              const returnGiftQty = Math.max(0, Math.floor(Number(row.returnGift) || 0));
               return (
                 <tr key={row.slotId} className="border-b border-gray-50">
                   <td className="py-2 pr-2 font-medium text-gray-900">{row.product}</td>
                   <td className="py-2 pr-2 text-right tabular-nums">{effectiveLoading ? '—' : row.stock}</td>
+                  <td className="py-2 pr-2 text-right tabular-nums whitespace-nowrap">{effectiveLoading ? '—' : returnGiftQty}</td>
                   <td className="py-2 pr-2 text-right tabular-nums">{effectiveLoading ? '—' : row.demand}</td>
-                  <td className="py-2 pr-2 text-right tabular-nums text-amber-800">
-                    {effectiveLoading ? '—' : defectQty}
-                  </td>
                   <td className="py-2 pr-2 text-right tabular-nums text-rose-800">
                     {effectiveLoading ? '—' : defectiveQty}
                   </td>
@@ -479,8 +471,8 @@ export default function KitchenProductionSchedule(props: KitchenProductionSchedu
 
       <p className="text-xs text-gray-500 mt-3">
         *{bi(
-          `Kitchen daily capacity is ${KITCHEN_DAILY_SESSION_LIMIT} sessions. Closed on Sundays. Defect entries are append-only, saved on this device, and excluded from usable stock. 瑕疵品 entries are shared and do not change stock.`,
-          `廚房每日總產能為 ${KITCHEN_DAILY_SESSION_LIMIT} 轉。星期日休息。次貨以追加紀錄方式儲存於本機，不計入可用庫存。瑕疵品由「瑕疵品」掣輸入，同事共用，不改庫存。`,
+          `Kitchen daily capacity is ${KITCHEN_DAILY_SESSION_LIMIT} sessions. Closed on Sundays. 日常庫存 is 庫存樽. 回禮庫存 is 回禮樽 from completed kitchen-prep 回禮 cards. Neither 回禮庫存 nor 瑕疵品 changes 尚欠. 加入次貨 still records append-only on this device and still excludes those bottles from usable stock.`,
+          `廚房每日總產能為 ${KITCHEN_DAILY_SESSION_LIMIT} 轉。星期日休息。日常庫存顯示庫存樽。回禮庫存顯示廚房備料回禮燉製完成後的回禮樽。回禮庫存同瑕疵品都不改尚欠。加入次貨仍以追加紀錄方式儲存於本機，該樽數仍不計入可用庫存。`,
         )}
       </p>
     </div>

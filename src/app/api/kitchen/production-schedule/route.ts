@@ -9,6 +9,7 @@ import {
   grossDemandFromRemainingGiftBoxes,
   netProductionScheduleInputs,
   stockFromFinishedRows,
+  weddingStockFromFinishedRows,
 } from '@/lib/kitchen-production-schedule';
 import { NESTIEE_ORDER_TYPE, localDateYmd } from '@/lib/orders';
 import {
@@ -119,6 +120,9 @@ export async function GET(request: Request) {
     const looseStock = stockFromFinishedRows(
       inventory.finished.map((f) => ({ sku: f.sku, quantity: f.quantity })),
     );
+    const weddingStock = weddingStockFromFinishedRows(
+      inventory.finished.map((f) => ({ sku: f.sku, weddingQuantity: f.weddingQuantity })),
+    );
 
     const net = netProductionScheduleInputs(grossDemand, giftBoxBottles, looseStock);
     const schedule = computeKitchenProductionSchedule(
@@ -127,6 +131,7 @@ export async function GET(request: Request) {
       today,
       net.grossDemand,
       net.giftBoxBottles,
+      weddingStock,
     );
 
     return NextResponse.json({

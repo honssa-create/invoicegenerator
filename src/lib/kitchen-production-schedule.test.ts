@@ -23,6 +23,7 @@ import {
   scheduleSlotForGiftBoxFinishedSku,
   SESSION_BOTTLES_PER_FLAVOR,
   stockFromFinishedRows,
+  weddingStockFromFinishedRows,
 } from './kitchen-production-schedule';
 
 function slotTotals(partial: Partial<ProductionScheduleSlotTotals>): ProductionScheduleSlotTotals {
@@ -265,9 +266,9 @@ describe('computeKitchenProductionSchedule', () => {
     const osm = schedule.rows.find((r) => r.slotId === '75g:osmanthus');
     const sugar = schedule.rows.find((r) => r.slotId === '75g:rock_sugar');
 
-    expect(red).toMatchObject({ demand: 70, stock: 100, shortfall: 150, sessions: 2 });
-    expect(osm).toMatchObject({ demand: 50, stock: 200, shortfall: 0, sessions: null });
-    expect(sugar).toMatchObject({ demand: 0, stock: 30, shortfall: 0, sessions: null });
+    expect(red).toMatchObject({ demand: 70, stock: 100, returnGift: 0, shortfall: 150, sessions: 2 });
+    expect(osm).toMatchObject({ demand: 50, stock: 200, returnGift: 0, shortfall: 0, sessions: null });
+    expect(sugar).toMatchObject({ demand: 0, stock: 30, returnGift: 0, shortfall: 0, sessions: null });
     expect(schedule.totalSessions).toBe(2);
     expect(schedule.totalDaysNeeded).toBe(Math.ceil(2 / KITCHEN_DAILY_SESSION_LIMIT));
     expect(schedule.estimatedCompletionDate).toBe('2026-09-05');
@@ -362,5 +363,45 @@ describe('stockFromFinishedRows', () => {
     expect(stock['45g:osmanthus']).toBe(12);
     expect(stock['25g:rock_sugar']).toBe(7);
     expect(stock['25g:osmanthus']).toBe(0);
+  });
+});
+
+describe('weddingStockFromFinishedRows', () => {
+  it('reads 婚禮回禮 wedding_quantity onto schedule slots, summing 75g 薄 and 厚', () => {
+    const wedding = weddingStockFromFinishedRows([
+      { sku: finishedSku('45g', 'osmanthus'), weddingQuantity: 12 },
+      { sku: finishedSku('25g', 'rock_sugar'), weddingQuantity: 4 },
+      { sku: finishedSku('75g', 'osmanthus'), weddingQuantity: 3 },
+      { sku: finishedSku('75g_big_belly', 'osmanthus'), weddingQuantity: 8 },
+      { sku: finishedSku('25g', 'red_date'), weddingQuantity: 9 },
+    ]);
+    expect(wedding['45g:osmanthus']).toBe(12);
+    expect(wedding['25g:rock_sugar']).toBe(4);
+    expect(wedding['75g:osmanthus']).toBe(11);
+    expect(wedding['75g:red_date']).toBe(0);
+    expect(wedding['25g:osmanthus']).toBe(0);
+  });
+
+  it('puts 回禮 on the row without changing stock, demand, shortfall, or sessions', () => {
+    const wedding = weddingStockFromFinishedRows([
+      { sku: finishedSku('75g', 'red_date'), weddingQuantity: 7 },
+      { sku: finishedSku('75g_big_belly', 'red_date'), weddingQuantity: 5 },
+    ]);
+    const schedule = computeKitchenProductionSchedule(
+      slotTotals({ '75g:red_date': 70 }),
+      slotTotals({ '75g:red_date': 100 }),
+      '2026-09-04',
+      slotTotals({ '75g:red_date': 250 }),
+      slotTotals({}),
+      wedding,
+    );
+    const red = schedule.rows.find((r) => r.slotId === '75g:red_date');
+    expect(red).toMatchObject({
+      stock: 100,
+      returnGift: 12,
+      demand: 70,
+      shortfall: 150,
+      sessions: 2,
+    });
   });
 });

@@ -7,6 +7,7 @@ import {
   normalizeScheduleGrid,
   parseCsv,
   parseScheduleGrid,
+  canShowScheduleUpload,
   parseSheetsGridPayload,
   scheduleDateLabels,
   scheduleGridsEqual,
@@ -247,5 +248,19 @@ describe('normalizeScheduleGrid', () => {
     expect(windowLabels).toContain('12月24日');
     expect(scheduleDateLabels(grid)).toContain('12月1日');
     expect(filterScheduleRows(grid.rows, '', '12月1日').some((row) => row[0] === '12月1日')).toBe(true);
+  });
+});
+
+describe('canShowScheduleUpload', () => {
+  it('shows the upload control for an admin even when the schedule failed to load', () => {
+    expect(canShowScheduleUpload({ role: 'admin' })).toBe(true);
+    expect(canShowScheduleUpload({ role: 'admin', canUpload: false })).toBe(true);
+    expect(canShowScheduleUpload({ canUpload: true })).toBe(true);
+  });
+
+  it('hides the upload control from non-admins', () => {
+    expect(canShowScheduleUpload({ role: 'operator' })).toBe(false);
+    expect(canShowScheduleUpload({ role: 'accountant', canUpload: false })).toBe(false);
+    expect(canShowScheduleUpload({})).toBe(false);
   });
 });

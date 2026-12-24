@@ -580,3 +580,11 @@ export function scheduleGridContentKey(grid: ScheduleGrid): string {
 export function scheduleGridsEqual(left: ScheduleGrid, right: ScheduleGrid): boolean {
   return scheduleGridContentKey(left) === scheduleGridContentKey(right);
 }
+
+/** Admin upload stays available even when the live sheet and saved copies cannot be loaded. */
+export function canShowScheduleUpload(opts: {
+  role?: string | null;
+  canUpload?: boolean;
+}): boolean {
+  return opts.canUpload === true || opts.role === 'admin';
+}

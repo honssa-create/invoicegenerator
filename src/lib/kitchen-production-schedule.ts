@@ -586,3 +586,40 @@ export function stockFromFinishedRows(
   }
   return out;
 }
+
+/**
+ * Map a finished-bottle SKU onto a 燕窩生產排程 product label.
+ * 75g 薄 (`75g_big_belly`) and 75g 厚 (`75g`) both land on the 75g schedule rows.
+ * 25g 紅棗 has no schedule row.
+ */
+export function scheduleProductLabelForFinishedSku(sku: string): string | null {
+  const [capacityRaw, flavorRaw] = String(sku || '').split('|');
+  const flavor = flavorRaw as ProductionScheduleFlavor;
+  if (!PRODUCTION_SCHEDULE_FLAVORS.includes(flavor)) return null;
+  const capacity: ProductionScheduleCapacity | null =
+    capacityRaw === '75g' || capacityRaw === '75g_big_belly'
+      ? '75g'
+      : capacityRaw === '45g' || capacityRaw === '25g'
+        ? capacityRaw
+        : null;
+  if (!capacity) return null;
+  const slot = PRODUCTION_SCHEDULE_SLOTS.find(
+    (s) => s.capacity === capacity && s.flavor === flavor,
+  );
+  return slot?.label ?? null;
+}
+
+/** Sum recorded 瑕疵品 bottles by schedule product label. Unmapped SKUs are omitted. */
+export function sumDefectiveBottlesByScheduleProduct(
+  lines: Array<{ sku: string; qty: number }>,
+): ProductionScheduleDefectsByProduct {
+  const out = emptyDefectsByProduct();
+  for (const line of lines) {
+    const label = scheduleProductLabelForFinishedSku(line.sku);
+    if (!label) continue;
+    const qty = Math.max(0, Math.floor(Number(line.qty) || 0));
+    if (qty <= 0) continue;
+    out[label] = (out[label] || 0) + qty;
+  }
+  return out;
+}

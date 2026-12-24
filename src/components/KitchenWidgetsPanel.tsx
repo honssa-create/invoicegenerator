@@ -196,6 +196,7 @@ export default function KitchenWidgetsPanel({
           dateFilterType={dateFilterType}
           schedule={schedule}
           orderCount={scheduleOrderCount}
+          defectiveRefreshKey={refreshKey}
         />
       </div>
     </div>

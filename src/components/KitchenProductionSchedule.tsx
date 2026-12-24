@@ -37,6 +37,8 @@ type KitchenProductionScheduleProps = {
   dateFilterType?: NestieeDateFilterType;
   schedule?: ProductionScheduleSummary | null;
   orderCount?: number;
+  /** Bump after a 瑕疵品 entry so the shared totals reload. */
+  defectiveRefreshKey?: number;
 };
 
 export default function KitchenProductionSchedule(props: KitchenProductionScheduleProps = {}) {
@@ -53,6 +55,7 @@ export default function KitchenProductionSchedule(props: KitchenProductionSchedu
   const [defectDraftQty, setDefectDraftQty] = useState('1');
   const [defectReason, setDefectReason] = useState<ProductionDefectReasonId>('cap_damaged');
   const [defectRemarks, setDefectRemarks] = useState('');
+  const [defectiveByProduct, setDefectiveByProduct] = useState<Record<string, number>>({});
 
   const defects = useMemo(() => sumDefectsByProductFromLog(defectLog), [defectLog]);
 
@@ -117,6 +120,22 @@ export default function KitchenProductionSchedule(props: KitchenProductionSchedu
   useEffect(() => {
     load();
   }, [load]);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/kitchen/defective')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (cancelled || !d?.defectiveByProduct || typeof d.defectiveByProduct !== 'object') return;
+        setDefectiveByProduct(d.defectiveByProduct as Record<string, number>);
+      })
+      .catch(() => {
+        /* keep previous */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [props.defectiveRefreshKey]);
 
   const displaySchedule = useMemo(() => {
     if (!effectiveSchedule) return null;
@@ -259,6 +278,18 @@ export default function KitchenProductionSchedule(props: KitchenProductionSchedu
                   <span className="text-gray-400 text-xs leading-none" aria-hidden="true">ⓘ</span>
                 </span>
               </th>
+              <th className="py-2 pr-2 text-right">
+                <span
+                  className="inline-flex items-center justify-end gap-1 cursor-help"
+                  title={bi(
+                    'Bottles recorded with the 瑕疵品 button. Shared across users. Does not change stock or shortfall.',
+                    '用「瑕疵品」掣輸入的樽數。同事共用。不改庫存，亦不改尚欠。',
+                  )}
+                >
+                  {bi('Defective bottles', '瑕疵品')}
+                  <span className="text-gray-400 text-xs leading-none" aria-hidden="true">ⓘ</span>
+                </span>
+              </th>
               <th className="py-2 pr-2 text-right">{bi('Shortfall', '尚欠')}</th>
               <th className="py-2 pr-2 text-right">{bi('Sessions', '所需轉數')}</th>
               <th className="py-2 text-right">{bi('Action', '操作')}</th>
@@ -267,6 +298,7 @@ export default function KitchenProductionSchedule(props: KitchenProductionSchedu
           <tbody>
             {(displaySchedule?.rows ?? schedule?.rows ?? []).map((row) => {
               const defectQty = defects[row.product] ?? 0;
+              const defectiveQty = Math.max(0, Math.floor(Number(defectiveByProduct[row.product]) || 0));
               return (
                 <tr key={row.slotId} className="border-b border-gray-50">
                   <td className="py-2 pr-2 font-medium text-gray-900">{row.product}</td>
@@ -274,6 +306,9 @@ export default function KitchenProductionSchedule(props: KitchenProductionSchedu
                   <td className="py-2 pr-2 text-right tabular-nums">{effectiveLoading ? '—' : row.demand}</td>
                   <td className="py-2 pr-2 text-right tabular-nums text-amber-800">
                     {effectiveLoading ? '—' : defectQty}
+                  </td>
+                  <td className="py-2 pr-2 text-right tabular-nums text-rose-800">
+                    {effectiveLoading ? '—' : defectiveQty}
                   </td>
                   <td className="py-2 pr-2 text-right tabular-nums">{effectiveLoading ? '—' : row.shortfall}</td>
                   <td className="py-2 pr-2 text-right tabular-nums font-medium">
@@ -444,8 +479,8 @@ export default function KitchenProductionSchedule(props: KitchenProductionSchedu
 
       <p className="text-xs text-gray-500 mt-3">
         *{bi(
-          `Kitchen daily capacity is ${KITCHEN_DAILY_SESSION_LIMIT} sessions. Closed on Sundays. Defect entries are append-only, saved on this device, and excluded from usable stock.`,
-          `廚房每日總產能為 ${KITCHEN_DAILY_SESSION_LIMIT} 轉。星期日休息。次貨以追加紀錄方式儲存於本機，不計入可用庫存。`,
+          `Kitchen daily capacity is ${KITCHEN_DAILY_SESSION_LIMIT} sessions. Closed on Sundays. Defect entries are append-only, saved on this device, and excluded from usable stock. 瑕疵品 entries are shared and do not change stock.`,
+          `廚房每日總產能為 ${KITCHEN_DAILY_SESSION_LIMIT} 轉。星期日休息。次貨以追加紀錄方式儲存於本機，不計入可用庫存。瑕疵品由「瑕疵品」掣輸入，同事共用，不改庫存。`,
         )}
       </p>
     </div>

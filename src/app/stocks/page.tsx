@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import AppLayout from '@/components/AppLayout';
+import StocksFinishedInventory from '@/components/StocksFinishedInventory';
 import StocksProductInventory from '@/components/StocksProductInventory';
 import { compressImage } from '@/lib/imageCompression';
 import {
@@ -30,6 +31,7 @@ const EMPTY_FORM: ItemForm = {
 export default function StocksPage() {
   const [items, setItems] = useState<StockItem[]>([]);
   const [isAdmin, setIsAdmin] = useState(false);
+  const [canWrite, setCanWrite] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -47,6 +49,8 @@ export default function StocksPage() {
 
   const [stockUpItem, setStockUpItem] = useState<StockItem | null>(null);
   const [stockUpQty, setStockUpQty] = useState('');
+  const [setQtyItem, setSetQtyItem] = useState<StockItem | null>(null);
+  const [setQtyValue, setSetQtyValue] = useState('');
 
   useModalUnsavedWarning(
     Boolean(editItem),
@@ -62,6 +66,7 @@ export default function StocksPage() {
       .then((d) => {
         setItems(d.items || []);
         setIsAdmin(Boolean(d.isAdmin));
+        setCanWrite(Boolean(d.canWrite));
       })
       .catch(() => setError(bi('Failed to load stocks', '無法載入庫存')))
       .finally(() => setLoading(false));
@@ -222,6 +227,37 @@ export default function StocksPage() {
     setStockUpQty('');
   };
 
+  const openSetQty = (item: StockItem) => {
+    setError('');
+    setSetQtyItem(item);
+    setSetQtyValue(String(item.current_qty));
+  };
+
+  const handleSetQty = async () => {
+    if (!setQtyItem) return;
+    setError('');
+    setSaving(true);
+    try {
+      const res = await fetch(`/api/stocks/${setQtyItem.id}/set-qty`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ qty: Number(setQtyValue) }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || bi('Failed to set quantity', '設定數量失敗'));
+        return;
+      }
+      upsertLocal(data.item);
+      setSetQtyItem(null);
+      setSetQtyValue('');
+    } catch {
+      setError(bi('Failed to set quantity', '設定數量失敗'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleStockUp = async () => {
     if (!stockUpItem) return;
     setError('');
@@ -367,6 +403,7 @@ export default function StocksPage() {
       )}
 
       <StocksProductInventory />
+      <StocksFinishedInventory />
 
       {showAdd && isAdmin && (
         <div className="mb-6 bg-white rounded-xl border border-gray-200 p-6">
@@ -459,6 +496,15 @@ export default function StocksPage() {
                   </td>
                   <td className="px-4 py-3 text-right whitespace-nowrap">
                     <div className="inline-flex flex-wrap gap-2 justify-end">
+                      {canWrite && (
+                        <button
+                          type="button"
+                          onClick={() => openSetQty(item)}
+                          className="inline-flex items-center justify-center min-h-[40px] px-3 py-1.5 text-sm font-semibold rounded-lg bg-brand-600 text-white hover:bg-brand-700"
+                        >
+                          {bi('Set', '設定')}
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => openStockUp(item)}
@@ -530,6 +576,53 @@ export default function StocksPage() {
                 className="btn bg-brand-600 text-white hover:bg-brand-700 disabled:opacity-50"
                 onClick={handleEdit}
                 disabled={saving || !editForm.category.trim() || !editForm.name.trim()}
+              >
+                {saving ? BTN.saving : BTN.save}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {setQtyItem && canWrite && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="bg-white rounded-xl shadow-xl w-full max-w-sm p-6">
+            <h2 className="font-semibold text-gray-900 mb-1">{bi('Set quantity', '設定')}</h2>
+            <p className="text-sm text-gray-500 mb-4">
+              {setQtyItem.category} · {setQtyItem.name}
+              <span className="block mt-1">
+                {bi('Current', '現有')}: {formatStockQty(setQtyItem.current_qty)}
+              </span>
+            </p>
+            <label className="block text-sm">
+              <span className="text-gray-600">{bi('New quantity', '新數量')}</span>
+              <input
+                type="number"
+                min={0}
+                step="any"
+                autoFocus
+                className="mt-1 w-full border border-gray-300 rounded-lg px-3 py-2"
+                value={setQtyValue}
+                onChange={(e) => setSetQtyValue(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void handleSetQty();
+                }}
+              />
+            </label>
+            <div className="mt-4 flex gap-2 justify-end">
+              <button
+                type="button"
+                className="btn border border-gray-300 text-gray-700"
+                onClick={() => setSetQtyItem(null)}
+                disabled={saving}
+              >
+                {BTN.cancel}
+              </button>
+              <button
+                type="button"
+                className="btn bg-brand-600 text-white hover:bg-brand-700 disabled:opacity-50"
+                onClick={handleSetQty}
+                disabled={saving || setQtyValue.trim() === '' || Number(setQtyValue) < 0}
               >
                 {saving ? BTN.saving : BTN.save}
               </button>

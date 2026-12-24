@@ -150,3 +150,14 @@ export function isSectionReadOnly(
   if (role === 'admin') return false;
   return readOnlySections?.includes(section) ?? false;
 }
+
+/** True when the role can view the section and is not limited to read-only. */
+export function sessionCanWriteSection(
+  role: UserRole,
+  permissions: PermissionSection[],
+  section: PermissionSection,
+  readOnlySections?: PermissionSection[],
+): boolean {
+  if (!canAccessSection(role, permissions, section)) return false;
+  return !isSectionReadOnly(role, section, readOnlySections);
+}

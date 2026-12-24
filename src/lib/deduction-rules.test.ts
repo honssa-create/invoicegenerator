@@ -20,7 +20,7 @@ function rule(partial: Partial<DeductionRule> & Pick<DeductionRule, 'id' | 'orde
 }
 
 describe('deduction rules', () => {
-  it('seeds the two ship rules the kitchen already runs', () => {
+  it('seeds the Nestiee ship rule and does not seed a wedding 成品樽 ship deduction', () => {
     expect(SEEDED_DEDUCTION_RULES).toEqual([
       expect.objectContaining({
         order_type: NESTIEE_ORDER_TYPE,
@@ -30,15 +30,8 @@ describe('deduction rules', () => {
         quantity: 1,
         shortage_policy: 'allow_negative',
       }),
-      expect.objectContaining({
-        order_type: WEDDING_GIFT_ORDER_TYPE,
-        trigger: 'on_ship',
-        material_kind: 'finished',
-        qty_basis: 'per_bottle',
-        quantity: 1,
-        shortage_policy: 'block',
-      }),
     ]);
+    expect(SEEDED_DEDUCTION_RULES.some((rule) => rule.order_type === WEDDING_GIFT_ORDER_TYPE)).toBe(false);
   });
 
   it('refuses to deduct raw materials on ship or on save', () => {
@@ -133,7 +126,7 @@ describe.skipIf(!hasDb)('deduction rule storage', () => {
     await ensureKitchenDeductionRules(RULE_USER);
     await ensureKitchenDeductionRules(RULE_USER);
     const seeded = await listDeductionRules(RULE_USER);
-    expect(seeded).toHaveLength(2);
+    expect(seeded).toHaveLength(1);
     const nestiee = seeded.find((rule) => rule.order_type === NESTIEE_ORDER_TYPE);
     expect(nestiee?.shortage_policy).toBe('allow_negative');
     const updated = await updateDeductionRule(RULE_USER, nestiee!.id, {

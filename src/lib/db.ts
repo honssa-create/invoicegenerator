@@ -882,6 +882,9 @@ async function runBootDataFixes(): Promise<void> {
   await client().query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS order_type TEXT`);
   await client().query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS due_date TEXT`);
   await client().query(`ALTER TABLE kitchen_settings ADD COLUMN IF NOT EXISTS catalog_merge_version TEXT`);
+  await client().query(
+    `ALTER TABLE kitchen_finished ADD COLUMN IF NOT EXISTS wedding_quantity INTEGER NOT NULL DEFAULT 0`,
+  );
   await client().query(`
     CREATE INDEX IF NOT EXISTS idx_orders_user_kitchen_type ON orders(user_id, order_type)
     WHERE order_type IS NOT NULL
@@ -992,6 +995,10 @@ async function runBootDataFixes(): Promise<void> {
   // One-shot 改收貨日期 for Nestiee #12455. Inserts one feed row; does not update the order.
   const { backfillWooShipOrder12455ReceiptDateOnce } = await import('./woo-ship-12455-backfill');
   await backfillWooShipOrder12455ReceiptDateOnce();
+
+  // First boot of 婚禮回禮 deduction: mark orders already packed so go-live stock is not reduced.
+  const { ensureWeddingPackedGoLiveBaseline } = await import('./kitchen-server');
+  await ensureWeddingPackedGoLiveBaseline();
 }
 
 /**

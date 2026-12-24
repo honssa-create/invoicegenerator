@@ -26,6 +26,7 @@ import {
   formatStockStatus,
   formatRawQty,
   finishedSkuLabel,
+  parseFinishedSku,
   bomLineKey,
   normalizeBomQty,
   giftBoxBomNeedsBirdNestChoice,
@@ -54,7 +55,7 @@ import {
   type NestieeDateFilterType,
 } from '@/lib/nestiee-order-demand';
 
-type Modal = 'gift' | 'return' | 'restock' | null;
+type Modal = 'gift' | 'return' | 'restock' | 'spare' | null;
 
 type AdjustStockMode = 'set' | 'add';
 
@@ -192,7 +193,11 @@ function mergeOrdersSlice(
     openOrders,
     demand,
     giftBoxes: prev.giftBoxes.map((g) => ({ ...g, needed: demand.giftBoxes[g.boxType] || 0 })),
-    finished: prev.finished.map((f) => ({ ...f, needed: demand.finished[f.sku] || 0 })),
+    finished: prev.finished.map((f) => ({
+      ...f,
+      needed: demand.finished[f.sku] || 0,
+      weddingNeeded: demand.wedding?.[f.sku] || 0,
+    })),
     shippingBoxes: (prev.shippingBoxes ?? []).map((b) => ({
       ...b,
       needed: demand.shippingBoxes?.[b.boxId] || 0,
@@ -244,6 +249,10 @@ function KitchenPageContent() {
 
   // 補充原料
   const [rawInputs, setRawInputs] = useState<Record<string, string>>({});
+  // 備品數量 — bottles taken from 成品樽 at end of shift
+  const [spareInputs, setSpareInputs] = useState<Record<string, string>>({});
+  const [spareOrderNumber, setSpareOrderNumber] = useState('');
+  const [spareOrderError, setSpareOrderError] = useState('');
   const [historyActionFilter, setHistoryActionFilter] = useState<KitchenAction | ''>('');
   const [orderGiftBoxFilter, setOrderGiftBoxFilter] = useState('');
 
@@ -539,8 +548,8 @@ function KitchenPageContent() {
       .join('；');
     const ok = confirm(
       bi(
-        `${errorMessage || 'Not enough finished bottles to pack gift boxes.'}\n\nCreate a restock prep order for:\n${summary}?`,
-        `${errorMessage || '成品樽不足，無法包裝禮盒。'}\n\n是否建立補充存貨備料單？\n${summary}`
+        `${errorMessage || 'Not enough stock to pack gift boxes.'}\n\nCreate a restock prep order for:\n${summary}?`,
+        `${errorMessage || '存貨不足，無法包裝禮盒。'}\n\n是否建立補充存貨備料單？\n${summary}`
       )
     );
     if (ok) {
@@ -719,6 +728,14 @@ function KitchenPageContent() {
     setModal('restock');
   };
 
+  const openSpare = async () => {
+    await ensureInventory();
+    setSpareInputs({});
+    setSpareOrderNumber('');
+    setSpareOrderError('');
+    setModal('spare');
+  };
+
   const clearOrderTicks = (orderId: number) => {
     setTempTicks((prev) => {
       const next = { ...prev };
@@ -785,20 +802,8 @@ function KitchenPageContent() {
     setBusy(true);
     try {
       if (order.type === 'return_gift') {
-        const res = await fetch('/api/kitchen/make-return-gift', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            orderId: order.id,
-            lines: pending.map((n) => ({ needKey: n.needKey, qty: n.remaining })),
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          flash(data.error || 'Failed', 'error');
-          return;
-        }
-        applyKitchenState(data.state);
+        flash(bi('Wedding returns deduct only at 包裝完成', '回禮只在包裝完成時扣除婚禮回禮庫存'), 'error');
+        return;
       } else {
         let latest = state;
         for (const n of pending) {
@@ -943,6 +948,35 @@ function KitchenPageContent() {
       applyKitchenState(data.state);
       setModal(null);
       flash(bi('Stock updated', '庫存已更新'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submitSpare = async () => {
+    if (!spareOrderNumber.trim()) {
+      setSpareOrderError('請輸入訂單號碼，先記得呢批存貨係邊張單用。');
+      return;
+    }
+    setSpareOrderError('');
+    const lines = Object.entries(spareInputs)
+      .map(([sku, v]) => ({ sku, qty: Math.floor(Number(v)) }))
+      .filter((d) => Number.isFinite(d.qty) && d.qty !== 0);
+    setBusy(true);
+    try {
+      const res = await fetch('/api/kitchen/spare', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ lines, orderNumber: spareOrderNumber }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        flash(data.error || 'Failed', 'error');
+        return;
+      }
+      applyKitchenState(data.state);
+      setModal(null);
+      flash(bi('Wedding add-on stock deduction recorded', '婚禮加單扣存貨已入帳'));
     } finally {
       setBusy(false);
     }
@@ -1099,7 +1133,7 @@ function KitchenPageContent() {
 
       {toast && (
         <div
-          className={`mb-4 rounded-lg px-4 py-3 text-sm ${
+          className={`fixed top-4 right-4 z-[70] max-w-sm rounded-lg px-4 py-3 text-sm shadow-lg ${
             toast.kind === 'error' ? 'bg-red-50 text-red-700' : 'bg-green-50 text-green-700'
           }`}
         >
@@ -1134,7 +1168,7 @@ function KitchenPageContent() {
           <div>
             <h2 className="font-semibold text-gray-900">{bi('Inventory', '庫存')}</h2>
             <p className="text-sm text-gray-500 mt-0.5">
-              {bi('Gift boxes · products · finished bottles · raw materials', '禮盒 · 產品 · 成品樽 · 原料')}
+              {bi('Gift boxes · products · stock · raw materials', '禮盒 · 產品 · 存貨 · 原料')}
             </p>
           </div>
           <span className="text-gray-400 text-lg shrink-0" aria-hidden>
@@ -1261,7 +1295,7 @@ function KitchenPageContent() {
 
         <div className="bg-white rounded-xl border border-gray-200 p-5 lg:col-span-1">
           <h2 className="font-semibold text-gray-900 mb-3">
-            {bi('Finished bottles', '成品樽')}
+            {bi('Stock', '存貨')}
           </h2>
           <p className="text-xs text-gray-500 mb-2">
             {bi(
@@ -1310,6 +1344,8 @@ function KitchenPageContent() {
                 <tr className="text-left text-gray-500 border-b">
                   <th className="py-2 pr-2">容量/口味</th>
                   <th className="py-2 pr-2 text-right">庫存</th>
+                  <th className="py-2 pr-2 text-right">需要</th>
+                  <th className="py-2 pr-2 text-right">婚禮回禮</th>
                   <th className="py-2 text-right">需要</th>
                   {state.isAdmin && <th className="py-2 text-right">Admin</th>}
                 </tr>
@@ -1322,7 +1358,11 @@ function KitchenPageContent() {
                   <tr key={f.sku} className="border-b border-gray-50">
                     <td className="py-2 pr-2">{f.label}</td>
                     <td className="py-2 pr-2 text-right font-medium">{have}</td>
-                    <td className={`py-2 text-right ${shortfall(have, needed)}`}>{needed}</td>
+                    <td className={`py-2 pr-2 text-right ${shortfall(have, needed)}`}>{needed}</td>
+                    <td className="py-2 pr-2 text-right font-medium tabular-nums">{f.weddingQuantity ?? 0}</td>
+                    <td className={`py-2 text-right ${shortfall(f.weddingQuantity ?? 0, f.weddingNeeded ?? 0)}`}>
+                      {f.weddingNeeded ?? 0}
+                    </td>
                     {state.isAdmin && (
                       <td className="py-2 text-right">
                         <button
@@ -1348,7 +1388,7 @@ function KitchenPageContent() {
                 {(state.airColumnCaps ?? []).length > 0 && (
                   <>
                     <tr aria-hidden="true">
-                      <td colSpan={state.isAdmin ? 4 : 3} className="p-0 h-0 border-t-2 border-gray-300" />
+                      <td colSpan={state.isAdmin ? 6 : 5} className="p-0 h-0 border-t-2 border-gray-300" />
                     </tr>
                     <tr>
                       <td
@@ -1539,24 +1579,19 @@ function KitchenPageContent() {
         </TapButton>
         <TapButton
           onTap={() => {
-            void openReturn();
-          }}
-          className="relative min-h-[44px] px-4 py-3 rounded-xl bg-green-600 text-white text-sm font-medium hover:bg-green-700"
-        >
-          包裝回禮
-          {returnNeededCount > 0 && (
-            <span className="absolute -top-2 -right-2 bg-amber-500 text-white text-xs rounded-full px-2 py-0.5">
-              {returnNeededCount}
-            </span>
-          )}
-        </TapButton>
-        <TapButton
-          onTap={() => {
             void openRestock();
           }}
           className="min-h-[44px] px-4 py-3 rounded-xl bg-green-600 text-white text-sm font-medium hover:bg-green-700"
         >
           補充原料
+        </TapButton>
+        <TapButton
+          onTap={() => {
+            void openSpare();
+          }}
+          className="min-h-[44px] px-4 py-3 rounded-xl bg-green-600 text-white text-sm font-medium hover:bg-green-700"
+        >
+          婚禮加單扣存貨
         </TapButton>
       </div>
 
@@ -1715,14 +1750,18 @@ function KitchenPageContent() {
                     <td className="py-2">
                       {o.fullyFulfilled ? (
                         <span className="text-xs text-green-700">已分配</span>
-                      ) : (
+                      ) : o.type === 'nestiee' ? (
                         <button
                           type="button"
                           className="px-3 py-1.5 rounded-lg border border-gray-300 text-xs font-medium hover:bg-gray-50"
-                          onClick={() => (o.type === 'nestiee' ? openGift(o) : openReturn(o))}
+                          onClick={() => {
+                            void openGift(o);
+                          }}
                         >
                           分配
                         </button>
+                      ) : (
+                        <span className="text-xs text-gray-500">包裝完成時扣除</span>
                       )}
                     </td>
                   </tr>
@@ -1976,7 +2015,7 @@ function KitchenPageContent() {
                   </div>
                 ) : (
                   <div className="border rounded-lg p-3 mb-4 space-y-2 text-sm">
-                    <div className="font-medium text-gray-700">消耗（包裝用成品樽/原料）</div>
+                    <div className="font-medium text-gray-700">消耗（包裝用存貨/原料）</div>
                     {giftType.startsWith('sui_xin') && (
                       <p className="text-xs text-gray-500">
                         預設換算：每份頂級乾燕餅 = {SUI_XIN_YAN_BING_G}g 燕餅、每份燕窩冰糖 ={' '}
@@ -2125,6 +2164,185 @@ function KitchenPageContent() {
                     type="button"
                     disabled={!returnOk || busy}
                     onClick={submitReturn}
+                    className="px-4 py-2 rounded-lg bg-brand-600 text-white disabled:opacity-40"
+                  >
+                    {BTN.confirm}
+                  </button>
+                </div>
+              </>
+            )}
+
+            {modal === 'spare' && (
+              <>
+                <h3 className="text-lg font-semibold mb-2">婚禮加單扣存貨</h3>
+                <p className="text-sm text-gray-500 mb-4">
+                  婚禮加單時，輸入拎走嘅存貨樽數，會從存貨扣除。包裝禮盒數量請用「包裝禮盒」。
+                </p>
+                <div
+                  className={`mb-4 rounded-xl border-2 p-3 sm:p-4 ${
+                    spareOrderError
+                      ? 'border-red-400 bg-red-50'
+                      : 'border-amber-400 bg-amber-50'
+                  }`}
+                >
+                  <label htmlFor="spare-order-number" className="block text-sm font-semibold text-gray-900 mb-1">
+                    訂單號碼 <span className="text-red-600">*</span>
+                    <span className="ml-2 text-xs font-medium text-amber-800">必填</span>
+                  </label>
+                  <p className="text-xs text-gray-600 mb-2">
+                    呢批存貨係邊張單用？請先填訂單號碼，再入樽數。
+                  </p>
+                  <input
+                    id="spare-order-number"
+                    type="text"
+                    inputMode="text"
+                    autoComplete="off"
+                    required
+                    aria-required="true"
+                    aria-invalid={Boolean(spareOrderError)}
+                    className={`${inputCls} w-full min-h-[44px] bg-white ${
+                      spareOrderError ? 'border-red-400 focus:ring-red-400' : 'border-amber-300'
+                    }`}
+                    value={spareOrderNumber}
+                    onChange={(e) => {
+                      setSpareOrderNumber(e.target.value);
+                      if (spareOrderError) setSpareOrderError('');
+                    }}
+                    placeholder="例如 12327"
+                  />
+                  {spareOrderError ? (
+                    <p className="mt-2 text-sm font-medium text-red-700" role="alert">
+                      {spareOrderError}
+                    </p>
+                  ) : null}
+                </div>
+                <div className="space-y-4 mb-4">
+                  {(
+                    [
+                      { key: '25g', title: '25g', match: (sku: string) => parseFinishedSku(sku)?.capacity === '25g' },
+                      { key: '45g', title: '45g', match: (sku: string) => parseFinishedSku(sku)?.capacity === '45g' },
+                    ] as const
+                  ).map((group) => {
+                    const rows = (state?.finished ?? []).filter((f) => group.match(f.sku));
+                    if (rows.length === 0) return null;
+                    return (
+                      <div key={group.key} className="rounded-xl border border-gray-200 overflow-hidden">
+                        <div className="bg-gray-50 px-3 py-2 text-sm font-semibold text-gray-800">
+                          {group.title}
+                        </div>
+                        <div className="divide-y divide-gray-100 px-3">
+                          {rows.map((f) => (
+                            <div key={f.sku} className="flex items-center gap-3 py-2">
+                              <label className="flex-1 min-w-0 text-sm text-gray-700">
+                                {f.label}
+                                <span className="text-gray-400 text-xs ml-2 tabular-nums">
+                                  庫存 {f.quantity}
+                                </span>
+                              </label>
+                              <input
+                                type="number"
+                                min={0}
+                                step={1}
+                                inputMode="numeric"
+                                value={spareInputs[f.sku] ?? ''}
+                                onChange={(e) =>
+                                  setSpareInputs((prev) => ({ ...prev, [f.sku]: e.target.value }))
+                                }
+                                placeholder="0"
+                                className="w-20 sm:w-24 min-h-[44px] border border-gray-200 rounded-lg px-3 py-2 text-sm text-right tabular-nums"
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                  {(() => {
+                    const flavorOrder = ['osmanthus', 'red_date', 'rock_sugar'] as const;
+                    const flavorLabel = { osmanthus: '桂花', red_date: '紅棗', rock_sugar: '冰糖' };
+                    const rows = flavorOrder.flatMap((flavor) => {
+                      const sku = `75g_big_belly|${flavor}`;
+                      const stock = (state?.finished ?? []).find((f) => f.sku === sku);
+                      if (!stock) return [];
+                      return [{ sku, label: `75g ${flavorLabel[flavor]}`, quantity: stock.quantity }];
+                    });
+                    if (rows.length === 0) return null;
+                    return (
+                      <div className="rounded-xl border border-gray-200 overflow-hidden">
+                        <div className="bg-gray-50 px-3 py-2 text-sm font-semibold text-gray-800">75g</div>
+                        <div className="divide-y divide-gray-100 px-3">
+                          {rows.map((f) => (
+                            <div key={f.sku} className="flex items-center gap-3 py-2">
+                              <label className="flex-1 min-w-0 text-sm text-gray-700">
+                                {f.label}
+                                <span className="text-gray-400 text-xs ml-2 tabular-nums">
+                                  庫存 {f.quantity}
+                                </span>
+                              </label>
+                              <input
+                                type="number"
+                                min={0}
+                                step={1}
+                                inputMode="numeric"
+                                value={spareInputs[f.sku] ?? ''}
+                                onChange={(e) =>
+                                  setSpareInputs((prev) => ({ ...prev, [f.sku]: e.target.value }))
+                                }
+                                placeholder="0"
+                                className="w-20 sm:w-24 min-h-[44px] border border-gray-200 rounded-lg px-3 py-2 text-sm text-right tabular-nums"
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
+                  {(state?.finished ?? []).some((f) => {
+                    const cap = parseFinishedSku(f.sku)?.capacity;
+                    return cap !== '25g' && cap !== '45g' && cap !== '75g' && cap !== '75g_big_belly';
+                  }) && (
+                    <div className="rounded-xl border border-gray-200 overflow-hidden">
+                      <div className="bg-gray-50 px-3 py-2 text-sm font-semibold text-gray-800">其他</div>
+                      <div className="divide-y divide-gray-100 px-3">
+                        {(state?.finished ?? [])
+                          .filter((f) => {
+                            const cap = parseFinishedSku(f.sku)?.capacity;
+                            return cap !== '25g' && cap !== '45g' && cap !== '75g' && cap !== '75g_big_belly';
+                          })
+                          .map((f) => (
+                            <div key={f.sku} className="flex items-center gap-3 py-2">
+                              <label className="flex-1 min-w-0 text-sm text-gray-700">
+                                {f.label}
+                                <span className="text-gray-400 text-xs ml-2 tabular-nums">
+                                  庫存 {f.quantity}
+                                </span>
+                              </label>
+                              <input
+                                type="number"
+                                min={0}
+                                step={1}
+                                inputMode="numeric"
+                                value={spareInputs[f.sku] ?? ''}
+                                onChange={(e) =>
+                                  setSpareInputs((prev) => ({ ...prev, [f.sku]: e.target.value }))
+                                }
+                                placeholder="0"
+                                className="w-20 sm:w-24 min-h-[44px] border border-gray-200 rounded-lg px-3 py-2 text-sm text-right tabular-nums"
+                              />
+                            </div>
+                          ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button type="button" className="px-4 py-2 rounded-lg border" onClick={() => setModal(null)}>
+                    {BTN.cancel}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={submitSpare}
                     className="px-4 py-2 rounded-lg bg-brand-600 text-white disabled:opacity-40"
                   >
                     {BTN.confirm}

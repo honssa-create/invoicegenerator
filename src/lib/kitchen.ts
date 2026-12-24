@@ -116,6 +116,8 @@ export const KITCHEN_ACTIONS = [
   'allocate_gift_box',
   'make_return_gift',
   'restock_raw',
+  'take_spare',
+  'wedding_packed',
   'adjust_stock',
   'complete_stew',
   'print_prep_sheet',
@@ -128,11 +130,42 @@ export const KITCHEN_ACTION_LABELS: Record<KitchenAction, string> = {
   allocate_gift_box: '分配禮盒',
   make_return_gift: '包裝回禮',
   restock_raw: '補充原料',
+  take_spare: '婚禮加單扣存貨',
+  wedding_packed: '包裝完成',
   adjust_stock: '庫存調整',
   complete_stew: '完成燉製',
   print_prep_sheet: '列印材料單',
   void: 'Void',
 };
+
+/** End-of-shift stock bottles taken from finished-bottle stock. Quantity is bottles removed. */
+export function parseSpareTakenLines(
+  raw: unknown,
+  allowedSkus: Iterable<string>,
+): { error?: string; lines: { sku: string; qty: number }[] } {
+  const allowed = new Set(Array.from(allowedSkus, (sku) => String(sku || '').trim()).filter(Boolean));
+  if (!Array.isArray(raw)) return { error: '請輸入婚禮加單扣存貨數量', lines: [] };
+  const merged = new Map<string, number>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const sku = String((item as { sku?: unknown }).sku || '').trim();
+    const qty = Math.floor(Number((item as { qty?: unknown }).qty));
+    if (!sku || !Number.isFinite(qty) || qty === 0) continue;
+    if (qty < 0) return { error: '婚禮加單扣存貨數量不可為負', lines: [] };
+    if (!allowed.has(sku)) return { error: `未知存貨：${sku}`, lines: [] };
+    merged.set(sku, (merged.get(sku) || 0) + qty);
+  }
+  const lines = Array.from(merged.entries()).map(([sku, qty]) => ({ sku, qty }));
+  if (lines.length === 0) return { error: '請至少輸入一項婚禮加單扣存貨數量', lines: [] };
+  return { lines };
+}
+
+/** Show older kitchen history wording as 存貨 without rewriting stored rows. */
+export function displayKitchenStockWording(text: string): string {
+  return String(text || '')
+    .replaceAll('備品數量', '婚禮加單扣存貨')
+    .replaceAll('成品樽', '存貨');
+}
 
 export interface GiftBoxRow {
   boxType: string;
@@ -146,6 +179,9 @@ export interface FinishedRow {
   label: string;
   quantity: number;
   needed: number;
+  /** 婚禮回禮 bottles for the same size/flavor SKU. */
+  weddingQuantity?: number;
+  weddingNeeded?: number;
 }
 
 export interface ShippingBoxRow {
@@ -235,6 +271,7 @@ export interface KitchenMovement {
 export interface KitchenDemand {
   giftBoxes: Record<string, number>;
   finished: Record<string, number>;
+  wedding: Record<string, number>;
   raw: Record<string, number>;
   shippingBoxes: Record<string, number>;
   airColumnCaps: Record<string, number>;

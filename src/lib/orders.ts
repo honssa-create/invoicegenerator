@@ -98,6 +98,21 @@ export const WEDDING_GIFT_SHIPPED_STATUSES = [
   '已跟客人問好, 訂單完成',
 ] as const;
 
+/** Vanessa: wedding bottles leave 婚禮回禮 stock at this ClickUp / order status. */
+export const WEDDING_GIFT_PACKED_STATUS = '包裝完成 (WINNIE - 2星期前)';
+
+/**
+ * True when a 回禮 status is 包裝完成 or a later packing/shipping step.
+ * 特別情況 is excluded — it is not a packed confirmation.
+ */
+export function weddingStatusReachedPacked(status: string | null | undefined): boolean {
+  const s = String(status || '').trim();
+  if (!s || s === '特別情況') return false;
+  const idx = (WEDDING_GIFT_ORDER_STATUSES as readonly string[]).indexOf(s);
+  const packedIdx = (WEDDING_GIFT_ORDER_STATUSES as readonly string[]).indexOf(WEDDING_GIFT_PACKED_STATUS);
+  return idx >= 0 && packedIdx >= 0 && idx >= packedIdx;
+}
+
 export function usesEcomOrderStatuses(orderType: string): boolean {
   return isNestieeOrderType(orderType);
 }

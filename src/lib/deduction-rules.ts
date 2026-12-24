@@ -1,4 +1,4 @@
-import { NESTIEE_ORDER_TYPE, WEDDING_GIFT_ORDER_TYPE } from './orders';
+import { NESTIEE_ORDER_TYPE } from './orders';
 
 export type DeductionTrigger = 'on_ship' | 'on_stew_complete';
 export type DeductionMaterialKind = 'gift_box' | 'finished' | 'raw';
@@ -58,16 +58,6 @@ export const SEEDED_DEDUCTION_RULES: DeductionRuleInput[] = [
     qty_basis: 'per_box',
     quantity: 1,
     shortage_policy: 'allow_negative',
-    active: true,
-  },
-  {
-    order_type: WEDDING_GIFT_ORDER_TYPE,
-    trigger: 'on_ship',
-    material_kind: 'finished',
-    material_key: '*',
-    qty_basis: 'per_bottle',
-    quantity: 1,
-    shortage_policy: 'block',
     active: true,
   },
 ];

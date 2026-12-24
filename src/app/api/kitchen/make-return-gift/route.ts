@@ -20,7 +20,9 @@ export async function POST(request: Request) {
           }))
         : undefined,
     });
-    if (result.error) return NextResponse.json({ error: result.error }, { status: 400 });
+    if (result.error) {
+      return NextResponse.json({ error: result.error }, { status: 410 });
+    }
     return NextResponse.json({ state: result.state });
   } catch {
     return NextResponse.json({ error: 'Failed to make return gift' }, { status: 500 });

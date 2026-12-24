@@ -191,6 +191,32 @@ export async function deleteStockItem(
   return {};
 }
 
+export async function setStockItemQty(
+  ownerId: number,
+  id: number,
+  qty: number
+): Promise<{ error?: string; item?: StockItem }> {
+  const next = Number(qty);
+  if (!Number.isFinite(next) || next < 0) {
+    return { error: 'Quantity must be ≥ 0' };
+  }
+
+  const existing = await getStockItem(ownerId, id);
+  if (!existing) return { error: 'Item not found' };
+
+  await db
+    .prepare(
+      `UPDATE stock_items
+       SET current_qty = ?, updated_at = ?
+       WHERE user_id = ? AND id = ?`
+    )
+    .run(next, hkNowDateTime(), ownerId, id);
+
+  const item = await getStockItem(ownerId, id);
+  if (!item) return { error: 'Item not found' };
+  return { item };
+}
+
 export async function stockUp(
   ownerId: number,
   id: number,

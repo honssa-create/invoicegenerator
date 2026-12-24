@@ -9,15 +9,20 @@ import type { InventoryProductRow, ShippingBoxRow } from '@/lib/kitchen';
 
 type AdjustMode = 'set' | 'add';
 
+type AdjustTarget =
+  | { kind: 'shipping_box'; box: ShippingBoxRow }
+  | { kind: 'custom'; product: InventoryProductRow };
+
 export default function StocksProductInventory() {
   const [boxes, setBoxes] = useState<ShippingBoxRow[]>([]);
   const [products, setProducts] = useState<InventoryProductRow[]>([]);
   const [isAdmin, setIsAdmin] = useState(false);
+  const [canWrite, setCanWrite] = useState(false);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
-  const [adjustBox, setAdjustBox] = useState<ShippingBoxRow | null>(null);
+  const [adjustTarget, setAdjustTarget] = useState<AdjustTarget | null>(null);
   const [adjustMode, setAdjustMode] = useState<AdjustMode>('set');
   const [adjustInput, setAdjustInput] = useState('');
 
@@ -38,6 +43,7 @@ export default function StocksProductInventory() {
       }
       applyInventory(data);
       setIsAdmin(Boolean(data.isAdmin));
+      setCanWrite(Boolean(data.canWrite));
     } catch {
       setError(bi('Failed to load product inventory', '無法載入產品庫存'));
     } finally {
@@ -55,22 +61,43 @@ export default function StocksProductInventory() {
     return () => clearTimeout(timer);
   }, [success]);
 
-  const openAdjust = (box: ShippingBoxRow) => {
-    if (!isAdmin || busy) return;
+  const currentQty =
+    adjustTarget?.kind === 'shipping_box'
+      ? adjustTarget.box.quantity
+      : adjustTarget?.kind === 'custom'
+        ? adjustTarget.product.quantity
+        : 0;
+  const adjustLabel =
+    adjustTarget?.kind === 'shipping_box'
+      ? adjustTarget.box.label
+      : adjustTarget?.kind === 'custom'
+        ? adjustTarget.product.name
+        : '';
+
+  const openAdjustBox = (box: ShippingBoxRow) => {
+    if (!canWrite || busy) return;
     setError('');
-    setAdjustBox(box);
+    setAdjustTarget({ kind: 'shipping_box', box });
     setAdjustMode('set');
     setAdjustInput(String(box.quantity));
   };
 
+  const openAdjustProduct = (product: InventoryProductRow) => {
+    if (!canWrite || busy) return;
+    setError('');
+    setAdjustTarget({ kind: 'custom', product });
+    setAdjustMode('set');
+    setAdjustInput(String(product.quantity));
+  };
+
   const submitAdjust = async () => {
-    if (!adjustBox || !isAdmin || busy) return;
+    if (!adjustTarget || !canWrite || busy) return;
     const parsed = Number(adjustInput);
     if (adjustInput.trim() === '' || !Number.isFinite(parsed)) {
       setError(bi('Invalid quantity', '數量無效'));
       return;
     }
-    const quantity = adjustMode === 'set' ? parsed : adjustBox.quantity + parsed;
+    const quantity = adjustMode === 'set' ? parsed : currentQty + parsed;
     if (quantity < 0) {
       setError(bi('Quantity cannot be negative', '數量不可為負'));
       return;
@@ -81,7 +108,11 @@ export default function StocksProductInventory() {
       const res = await fetch('/api/stocks/product-inventory/adjust', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ boxId: adjustBox.boxId, quantity }),
+        body: JSON.stringify(
+          adjustTarget.kind === 'custom'
+            ? { productId: adjustTarget.product.id, quantity }
+            : { boxId: adjustTarget.box.boxId, quantity },
+        ),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -89,7 +120,7 @@ export default function StocksProductInventory() {
         return;
       }
       applyInventory(data.state);
-      setAdjustBox(null);
+      setAdjustTarget(null);
       setAdjustInput('');
       setSuccess(bi('Stock adjusted', '庫存已調整'));
     } catch {
@@ -100,10 +131,10 @@ export default function StocksProductInventory() {
   };
 
   const preview =
-    adjustBox && adjustInput.trim() !== '' && Number.isFinite(Number(adjustInput))
+    adjustTarget && adjustInput.trim() !== '' && Number.isFinite(Number(adjustInput))
       ? adjustMode === 'set'
         ? Number(adjustInput)
-        : adjustBox.quantity + Number(adjustInput)
+        : currentQty + Number(adjustInput)
       : null;
 
   return (
@@ -128,8 +159,10 @@ export default function StocksProductInventory() {
           boxes={boxes}
           products={products}
           isAdmin={isAdmin}
+          canSetQuantity={canWrite}
           busy={busy}
-          onAdjust={openAdjust}
+          onAdjust={openAdjustBox}
+          onAdjustProduct={openAdjustProduct}
           onImported={applyInventory}
           onError={(message) => {
             setSuccess('');
@@ -146,21 +179,21 @@ export default function StocksProductInventory() {
         />
       )}
 
-      {adjustBox && (
+      {adjustTarget && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 p-4">
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-md p-6">
-            <h3 className="text-lg font-semibold mb-1">{bi('Adjust stock', '調整庫存')}</h3>
-            <p className="text-sm text-gray-600 mb-4">{adjustBox.label}</p>
+            <h3 className="text-lg font-semibold mb-1">{bi('Set quantity', '設定')}</h3>
+            <p className="text-sm text-gray-600 mb-4">{adjustLabel}</p>
             <p className="text-sm text-gray-500 mb-3">
               {bi('Current stock', '目前庫存')}:{' '}
-              <span className="font-medium text-gray-800 tabular-nums">{adjustBox.quantity}</span>
+              <span className="font-medium text-gray-800 tabular-nums">{currentQty}</span>
             </p>
             <div className="flex rounded-lg border border-gray-200 p-0.5 mb-4">
               <button
                 type="button"
                 onClick={() => {
                   setAdjustMode('set');
-                  setAdjustInput(String(adjustBox.quantity));
+                  setAdjustInput(String(currentQty));
                 }}
                 className={`flex-1 px-3 py-2 rounded-md text-sm font-medium transition-colors ${
                   adjustMode === 'set' ? 'bg-brand-600 text-white' : 'text-gray-600 hover:bg-gray-50'
@@ -205,7 +238,7 @@ export default function StocksProductInventory() {
               <button
                 type="button"
                 className="btn border border-gray-300 text-gray-700"
-                onClick={() => setAdjustBox(null)}
+                onClick={() => setAdjustTarget(null)}
                 disabled={busy}
               >
                 {BTN.cancel}

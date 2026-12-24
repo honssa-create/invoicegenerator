@@ -20,8 +20,10 @@ type KitchenShippingBoxInventoryProps = {
   boxes: ShippingBoxRow[];
   products: InventoryProductRow[];
   isAdmin: boolean;
+  canSetQuantity?: boolean;
   busy: boolean;
   onAdjust: (box: ShippingBoxRow) => void;
+  onAdjustProduct?: (product: InventoryProductRow) => void;
   onImported: (state: ProductInventoryUpdate) => void;
   onError: (message: string) => void;
   onSuccess: (message: string) => void;
@@ -74,8 +76,10 @@ export default function KitchenShippingBoxInventory({
   boxes,
   products,
   isAdmin,
+  canSetQuantity = isAdmin,
   busy,
   onAdjust,
+  onAdjustProduct,
   onImported,
   onError,
   onSuccess,
@@ -91,7 +95,7 @@ export default function KitchenShippingBoxInventory({
   const [newNeed, setNewNeed] = useState('0');
   const rows = useMemo(() => inventoryTableRows(boxes, products), [boxes, products]);
   const groups = useMemo(() => groupInventoryRowsByCategory(rows), [rows]);
-  const columnCount = isAdmin ? 5 : 4;
+  const columnCount = canSetQuantity ? 5 : 4;
 
   const exportTable = async (kind: 'xlsx' | 'csv') => {
     try {
@@ -301,7 +305,7 @@ export default function KitchenShippingBoxInventory({
               <th className="py-2 pr-3 text-right">{bi('Stock', '庫存')}</th>
               <th className="py-2 pr-3 text-right">{bi('Need', '需要')}</th>
               <th className="py-2 pr-3 text-right">{bi('Shortfall', '尚欠')}</th>
-              {isAdmin && <th className="py-2 text-right">Admin</th>}
+              {canSetQuantity && <th className="py-2 text-right">{bi('Action', '操作')}</th>}
             </tr>
           </thead>
           <tbody>
@@ -324,7 +328,7 @@ export default function KitchenShippingBoxInventory({
                     <td className={`py-2 pr-3 text-right tabular-nums ${shortfallClass(row.shortfall)}`}>
                       {row.shortfall}
                     </td>
-                    {isAdmin && (
+                    {canSetQuantity && (
                       <td className="py-2 text-right">
                         {row.kind === 'shipping_box' ? (
                           <button
@@ -347,6 +351,11 @@ export default function KitchenShippingBoxInventory({
                             type="button"
                             disabled={busy}
                             onClick={() => {
+                              const product = products.find((item) => `p-${item.id}` === row.key);
+                              if (product && onAdjustProduct) {
+                                onAdjustProduct(product);
+                                return;
+                              }
                               setNewName(row.label);
                               setNewStock(String(row.stock));
                               setNewNeed(String(row.needed));

@@ -8,6 +8,9 @@ describe('product inventory on Stocks', () => {
     expect(sectionForApiPath('/api/stocks/product-inventory/import')).toBe('stocks');
     expect(sectionForApiPath('/api/stocks/product-inventory/products')).toBe('stocks');
     expect(sectionForApiPath('/api/stocks/product-inventory/adjust')).toBe('stocks');
+    expect(sectionForApiPath('/api/stocks/finished-inventory')).toBe('stocks');
+    expect(sectionForApiPath('/api/stocks/finished-inventory/adjust')).toBe('stocks');
+    expect(sectionForApiPath('/api/stocks/1/set-qty')).toBe('stocks');
     expect(sectionForApiPath('/api/kitchen/inventory')).toBe('kitchen');
   });
 });

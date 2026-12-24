@@ -1940,18 +1940,18 @@ export async function tryDeductWeddingReturnOnPacked(
   return { deducted: true, summary };
 }
 
-/** Admin: set absolute stock for raw / finished / gift box / shipping box. */
+/** Set absolute stock for raw / finished / wedding / gift box / shipping box. */
 export async function adjustStock(
   ownerId: number,
   actorId: number,
-  isAdmin: boolean,
+  canAdjust: boolean,
   input: {
-    kind: 'raw' | 'finished' | 'gift_box' | 'shipping_box' | 'air_column_cap';
+    kind: 'raw' | 'finished' | 'wedding_finished' | 'gift_box' | 'shipping_box' | 'air_column_cap';
     key: string;
     quantity: number;
   }
 ): Promise<{ error?: string; state?: KitchenState }> {
-  if (!isAdmin) return { error: 'Only admin can adjust stock' };
+  if (!canAdjust) return { error: 'No permission to adjust stock' };
   const bundle = await loadKitchenCatalog(ownerId);
   const { catalog } = bundle;
   await ensureSeed(ownerId, catalog);
@@ -1963,6 +1963,7 @@ export async function adjustStock(
   const deltas: MovementDeltas = {
     giftBoxDeltas: [],
     finishedDeltas: [],
+    weddingDeltas: [],
     rawDeltas: [],
     fulfillments: [],
   };
@@ -1991,7 +1992,17 @@ export async function adjustStock(
     const delta = to - from;
     if (delta === 0) return { error: 'No change' };
     deltas.finishedDeltas.push({ sku: key, delta });
-    summary = `${skuLabel(key, catalog)}: ${from} → ${to}`;
+    summary = `${skuLabel(key, catalog)} 日常庫存: ${from} → ${to}`;
+  } else if (kind === 'wedding_finished') {
+    const allowed = new Set(finishedSkusFromCatalog(catalog));
+    if (!allowed.has(key)) return { error: `Unknown finished SKU: ${key}` };
+    from = stock.wedding?.[key] || 0;
+    to = Math.floor(Number(input.quantity));
+    if (!Number.isFinite(to) || to < 0) return { error: 'Quantity must be ≥ 0' };
+    const delta = to - from;
+    if (delta === 0) return { error: 'No change' };
+    deltas.weddingDeltas = [{ sku: key, delta }];
+    summary = `${skuLabel(key, catalog)} 回禮庫存: ${from} → ${to}`;
   } else if (kind === 'gift_box') {
     if (!catalog.giftBoxTypes.some((g) => g.id === key)) return { error: `Unknown gift box: ${key}` };
     from = stock.giftBoxes[key] || 0;
@@ -2067,14 +2078,14 @@ export async function adjustStock(
 export async function adjustShippingBoxStocks(
   ownerId: number,
   actorId: number,
-  isAdmin: boolean,
+  canAdjust: boolean,
   updatesInput: unknown,
 ): Promise<{
   error?: string;
   state?: KitchenState;
   applied?: { boxId: string; from: number; to: number }[];
 }> {
-  if (!isAdmin) return { error: 'Only admin can adjust stock' };
+  if (!canAdjust) return { error: 'No permission to adjust stock' };
   const parsed = parseShippingBoxStockUpdates(updatesInput);
   if (!parsed.ok) return { error: parsed.error };
 
@@ -2140,10 +2151,10 @@ export async function adjustShippingBoxStocks(
 export async function applyInventoryProductImport(
   ownerId: number,
   actorId: number,
-  isAdmin: boolean,
+  canAdjust: boolean,
   input: unknown,
 ): Promise<{ error?: string; state?: KitchenState; appliedCount?: number }> {
-  if (!isAdmin) return { error: 'Only admin can adjust stock' };
+  if (!canAdjust) return { error: 'No permission to adjust stock' };
   const parsed = parseInventoryProductImport(input);
   if (!parsed.ok) return { error: parsed.error };
 
@@ -2246,13 +2257,30 @@ export async function applyInventoryProductImport(
 export async function createInventoryProduct(
   ownerId: number,
   actorId: number,
-  isAdmin: boolean,
+  canAdjust: boolean,
   input: { name?: unknown; quantity?: unknown; needed?: unknown },
 ): Promise<{ error?: string; state?: KitchenState }> {
   const name = normalizeInventoryProductName(String(input.name || ''));
   const needed = input.needed == null || input.needed === '' ? 0 : input.needed;
-  return applyInventoryProductImport(ownerId, actorId, isAdmin, {
+  return applyInventoryProductImport(ownerId, actorId, canAdjust, {
     productCreates: [{ name, quantity: input.quantity ?? 0, needed }],
+  });
+}
+
+/** Set absolute stock (and optional Need) for one custom inventory product. */
+export async function setInventoryProductQuantity(
+  ownerId: number,
+  actorId: number,
+  canAdjust: boolean,
+  input: { id?: unknown; quantity?: unknown; needed?: unknown },
+): Promise<{ error?: string; state?: KitchenState }> {
+  const id = Number(input.id);
+  if (!Number.isFinite(id) || id <= 0) return { error: 'Invalid product id' };
+  const existing = (await loadInventoryProducts(ownerId)).find((product) => product.id === id);
+  if (!existing) return { error: `Unknown product: ${id}` };
+  const needed = input.needed == null || input.needed === '' ? existing.needed : input.needed;
+  return applyInventoryProductImport(ownerId, actorId, canAdjust, {
+    productUpdates: [{ id, quantity: input.quantity, needed }],
   });
 }
 

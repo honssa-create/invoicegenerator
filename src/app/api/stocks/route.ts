@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getSessionFromRequest } from '@/lib/auth';
 import { resolveDataOwnerId } from '@/lib/org-server';
+import { sessionCanWriteSection } from '@/lib/permissions';
 import { createStockItem, listStockItems, saveStockIconFile } from '@/lib/stocks-server';
 
 export async function GET(request: Request) {
@@ -9,7 +10,16 @@ export async function GET(request: Request) {
 
   const ownerId = await resolveDataOwnerId(session);
   const items = await listStockItems(ownerId);
-  return NextResponse.json({ items, isAdmin: session.role === 'admin' });
+  return NextResponse.json({
+    items,
+    isAdmin: session.role === 'admin',
+    canWrite: sessionCanWriteSection(
+      session.role,
+      session.permissions,
+      'stocks',
+      session.readOnlySections,
+    ),
+  });
 }
 
 export async function POST(request: Request) {

@@ -88,7 +88,7 @@ export default function PartTimeScheduleView() {
     }
     const res = await fetch(`/api/part-time-schedule${params.toString() ? `?${params}` : ''}`);
     const body = (await res.json().catch(() => ({}))) as ScheduleResponse;
-    if (!res.ok) throw new Error(body.error || '無法載入兼職工作表');
+    if (!res.ok) throw new Error(body.error || '無法載入燉製排程');
     setData(body);
   }, []);
 
@@ -97,7 +97,7 @@ export default function PartTimeScheduleView() {
     setLoading(true);
     load()
       .catch((err: unknown) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : '無法載入兼職工作表');
+        if (!cancelled) setError(err instanceof Error ? err.message : '無法載入燉製排程');
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -204,7 +204,7 @@ export default function PartTimeScheduleView() {
     try {
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : '無法載入兼職工作表');
+      setError(err instanceof Error ? err.message : '無法載入燉製排程');
     } finally {
       setLoading(false);
     }
@@ -248,8 +248,8 @@ export default function PartTimeScheduleView() {
           <h1 className="page-title">{TITLE.partTimeSchedule}</h1>
           <p className="mt-1 text-sm text-gray-600">
             {bi(
-              'Read-only copy of the part-time work sheet. Saved at 10:00 and 17:00 Hong Kong time.',
-              '唯讀顯示兼職工作表。每日香港時間 10:00 及 17:00 儲存副本。',
+              'Read-only copy of the stew schedule. Saved at 10:00 and 17:00 Hong Kong time.',
+              '唯讀顯示燉製排程。每日香港時間 10:00 及 17:00 儲存副本。',
             )}
           </p>
         </div>

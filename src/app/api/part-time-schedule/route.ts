@@ -93,7 +93,7 @@ export async function GET(request: Request) {
     });
   } catch (err) {
     const status = err instanceof ScheduleSheetError ? err.status : 500;
-    const message = err instanceof Error ? err.message : '無法載入兼職工作表';
+    const message = err instanceof Error ? err.message : '無法載入燉製排程';
     return NextResponse.json({ error: message }, { status });
   }
 }
@@ -121,7 +121,7 @@ export async function POST(request: Request) {
     });
   } catch (err) {
     const status = err instanceof ScheduleSheetError ? err.status : 500;
-    const message = err instanceof Error ? err.message : '無法儲存兼職工作表副本';
+    const message = err instanceof Error ? err.message : '無法儲存燉製排程副本';
     return NextResponse.json({ error: message }, { status });
   }
 }

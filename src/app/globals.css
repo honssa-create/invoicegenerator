@@ -200,7 +200,9 @@
   }
 
   .part-time-schedule-table td,
-  .part-time-schedule-table th {
+  .part-time-schedule-table th,
+  .part-time-schedule-table td span,
+  .part-time-schedule-table th span {
     position: static !important;
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;

@@ -49,6 +49,43 @@ interface ScheduleResponse {
 
 const SHEET_FONT = 'Arial, "Noto Sans TC", "PingFang TC", sans-serif';
 
+function ScheduleCellText({
+  cell,
+  forceBold,
+  suffix,
+}: {
+  cell: ScheduleCell | undefined;
+  forceBold?: boolean;
+  suffix?: string;
+}) {
+  const text = cell?.text || '';
+  const runs = cell?.runs;
+  if (!runs?.length) {
+    return (
+      <>
+        {text}
+        {suffix || ''}
+      </>
+    );
+  }
+  return (
+    <>
+      {runs.map((run, index) => (
+        <span
+          key={index}
+          style={{
+            fontWeight: forceBold || run.bold ? 700 : 400,
+            color: run.fg || undefined,
+          }}
+        >
+          {run.text}
+        </span>
+      ))}
+      {suffix || ''}
+    </>
+  );
+}
+
 function cellStyle(cell: ScheduleCell | undefined, width: number): CSSProperties {
   return {
     width,
@@ -56,7 +93,7 @@ function cellStyle(cell: ScheduleCell | undefined, width: number): CSSProperties
     maxWidth: width,
     background: cell?.bg || '#ffffff',
     color: cell?.fg || '#000000',
-    fontWeight: cell?.bold ? 700 : 400,
+    fontWeight: cell?.bold && !cell.runs?.length ? 700 : 400,
     fontFamily: SHEET_FONT,
     fontSize: 13,
     textAlign: 'center',
@@ -548,7 +585,7 @@ export default function PartTimeScheduleView() {
                                 ...cellStyle(cell, width),
                                 background: todayRow ? '#fde68a' : cell?.bg || '#ffffff',
                                 boxShadow: todayRow ? 'inset 0 0 0 2px #d97706' : undefined,
-                                fontWeight: todayRow || cell?.bold ? 700 : 400,
+                                fontWeight: todayRow || (cell?.bold && !cell.runs?.length) ? 700 : 400,
                                 position: rowIndex <= 1 ? 'sticky' : undefined,
                                 top: rowIndex === 0 ? 0 : rowIndex === 1 ? 28 : undefined,
                                 zIndex: rowIndex <= 1 ? 2 : undefined,
@@ -556,7 +593,11 @@ export default function PartTimeScheduleView() {
                                 paddingLeft: titleCell ? 8 : 3,
                               }}
                             >
-                              {dateCell ? `${cell?.text || ''} 今日` : cell?.text || ''}
+                              <ScheduleCellText
+                                cell={cell}
+                                forceBold={todayRow}
+                                suffix={dateCell ? ' 今日' : undefined}
+                              />
                             </td>
                           );
                         })}

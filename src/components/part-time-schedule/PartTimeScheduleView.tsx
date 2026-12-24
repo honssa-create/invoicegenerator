@@ -3,12 +3,17 @@
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { TITLE, bi } from '@/lib/ui-labels';
 import {
+  ALL_DAYS_VALUE,
   DEFAULT_SCHEDULE_COLUMN_WIDTHS,
+  defaultScheduleWindow,
+  defaultWindowBodyIndexes,
   filterScheduleRows,
+  formatScheduleWindowLabel,
+  hongKongClock,
   isScheduleDateLabel,
+  isTodayScheduleRow,
   mergeAt,
   scheduleDateLabels,
-  todayScheduleLabel,
   visibleColumnIndexes,
   type ScheduleCell,
   type ScheduleGrid,
@@ -109,14 +114,26 @@ export default function PartTimeScheduleView() {
   const grid = data?.grid;
   const dateOptions = useMemo(() => (grid ? scheduleDateLabels(grid) : []), [grid]);
   const columns = useMemo(() => (grid ? visibleColumnIndexes(grid) : []), [grid]);
-  const filtering = Boolean(query.trim() || dateLabel.trim());
-  const filteredRows = useMemo(
-    () => (grid ? filterScheduleRows(grid.rows, query, dateLabel) : []),
-    [grid, query, dateLabel],
-  );
+  const todayClock = hongKongClock();
+  const windowRange = defaultScheduleWindow(todayClock);
+  const showingAllDays = dateLabel === ALL_DAYS_VALUE;
+  const jumpingToDay = Boolean(dateLabel) && !showingAllDays;
+  const filtering = Boolean(query.trim() || jumpingToDay || (!showingAllDays && !query.trim()));
+  const filteredRows = useMemo(() => {
+    if (!grid) return [] as string[][];
+    if (query.trim() || jumpingToDay) return filterScheduleRows(grid.rows, query, jumpingToDay ? dateLabel : '');
+    if (showingAllDays) return grid.rows;
+    const indexes = new Set(defaultWindowBodyIndexes(grid.rows, todayClock));
+    return grid.rows.filter((_, index) => indexes.has(index));
+  }, [grid, query, dateLabel, jumpingToDay, showingAllDays, todayClock.date]);
   const filteredBodyIndexes = useMemo(() => {
     if (!grid) return [] as number[];
-    const kept = filterScheduleRows(grid.rows, query, dateLabel);
+    if (!query.trim() && !jumpingToDay && !showingAllDays) {
+      return defaultWindowBodyIndexes(grid.rows, todayClock);
+    }
+    const kept = query.trim() || jumpingToDay
+      ? filterScheduleRows(grid.rows, query, jumpingToDay ? dateLabel : '')
+      : grid.rows;
     const indexes: number[] = [];
     let searchFrom = 0;
     for (const row of kept) {
@@ -136,8 +153,7 @@ export default function PartTimeScheduleView() {
       }
     }
     return indexes;
-  }, [grid, query, dateLabel]);
-  const todayLabel = todayScheduleLabel();
+  }, [grid, query, dateLabel, jumpingToDay, showingAllDays, todayClock.date]);
   const widths = grid?.sheet?.columnWidths?.length
     ? grid.sheet.columnWidths
     : DEFAULT_SCHEDULE_COLUMN_WIDTHS;
@@ -251,7 +267,10 @@ export default function PartTimeScheduleView() {
               value={dateLabel}
               onChange={(event) => setDateLabel(event.target.value)}
             >
-              <option value="">{bi('All days', '全部日子')}</option>
+              <option value="">
+                {bi('Default window', '預設範圍')}（{formatScheduleWindowLabel(windowRange.start)}–{formatScheduleWindowLabel(windowRange.end)}）
+              </option>
+              <option value={ALL_DAYS_VALUE}>{bi('All days', '全部日子')}</option>
               {dateOptions.map((label) => (
                 <option key={label} value={label}>
                   {label}
@@ -278,6 +297,13 @@ export default function PartTimeScheduleView() {
           </label>
         </div>
       </div>
+
+      <p className="mb-3 text-sm text-gray-600">
+        {bi(
+          `Default view: ${formatScheduleWindowLabel(windowRange.start)} to ${formatScheduleWindowLabel(windowRange.end)} Hong Kong time. Today is highlighted. Use All days, Jump to day, Search, or a saved copy to open dates outside this window.`,
+          `預設顯示 ${formatScheduleWindowLabel(windowRange.start)} 至 ${formatScheduleWindowLabel(windowRange.end)}（香港時間）。當日已標示。可用全部日子、跳至日子、搜尋或已儲存副本查看範圍以外的日期。`,
+        )}
+      </p>
 
       {data?.source === 'snapshot' && (
         <p className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
@@ -306,8 +332,8 @@ export default function PartTimeScheduleView() {
                   {sheetTable.map((row, rowIndex) => {
                     const rowVisible = (index: number) => {
                       if (index < 2) return true;
-                      if (!showHiddenRows && grid.sheet?.hiddenRows?.[index]) return false;
                       if (filtering && !filteredBodyIndexes.includes(index - 2)) return false;
+                      if (showingAllDays && !showHiddenRows && grid.sheet?.hiddenRows?.[index]) return false;
                       return true;
                     };
                     if (!rowVisible(rowIndex)) return null;
@@ -337,13 +363,20 @@ export default function PartTimeScheduleView() {
                           const cell = row[colIndex];
                           const width = widths[colIndex] || 100;
                           const titleCell = rowIndex === 0 && colIndex === 0;
+                          const rowLabel = (row[0]?.text || '').trim();
+                          const todayRow = isTodayScheduleRow(rowLabel, todayClock);
+                          const dateCell = todayRow && colIndex === 0;
                           return (
                             <td
                               key={colIndex}
                               rowSpan={activeMerge?.rowSpan}
                               colSpan={titleCell ? columns.length : activeMerge?.colSpan}
+                              data-today={todayRow ? 'true' : undefined}
                               style={{
                                 ...cellStyle(cell, width),
+                                background: todayRow ? '#fde68a' : cell?.bg || '#ffffff',
+                                boxShadow: todayRow ? 'inset 0 0 0 2px #d97706' : undefined,
+                                fontWeight: todayRow || cell?.bold ? 700 : 400,
                                 position: rowIndex <= 1 ? 'sticky' : undefined,
                                 top: rowIndex === 0 ? 0 : rowIndex === 1 ? 28 : undefined,
                                 zIndex: rowIndex <= 1 ? 2 : undefined,
@@ -351,7 +384,7 @@ export default function PartTimeScheduleView() {
                                 paddingLeft: titleCell ? 8 : 3,
                               }}
                             >
-                              {cell?.text || ''}
+                              {dateCell ? `${cell?.text || ''} 今日` : cell?.text || ''}
                             </td>
                           );
                         })}
@@ -399,20 +432,25 @@ export default function PartTimeScheduleView() {
                   {filteredRows.map((row, rowIndex) => {
                     const label = (row[0] || '').trim();
                     const weekend = row[1] === '六' || row[1] === '日';
+                    const todayRow = isTodayScheduleRow(label, todayClock);
                     return (
-                      <tr key={`${label}-${rowIndex}`}>
+                      <tr key={`${label}-${rowIndex}`} data-today={todayRow ? 'true' : undefined}>
                         {columns.map((index) => (
                           <td
                             key={index}
-                            style={cellStyle(
-                              {
-                                text: row[index] || '',
-                                bg: label === todayLabel ? '#fff2cc' : weekend && isScheduleDateLabel(label) ? '#d9d9d9' : undefined,
-                              },
-                              widths[index] || 100,
-                            )}
+                            style={{
+                              ...cellStyle(
+                                {
+                                  text: row[index] || '',
+                                  bg: todayRow ? '#fde68a' : weekend && isScheduleDateLabel(label) ? '#d9d9d9' : undefined,
+                                  bold: todayRow,
+                                },
+                                widths[index] || 100,
+                              ),
+                              boxShadow: todayRow ? 'inset 0 0 0 2px #d97706' : undefined,
+                            }}
                           >
-                            {row[index] || ''}
+                            {todayRow && index === 0 ? `${row[index] || ''} 今日` : row[index] || ''}
                           </td>
                         ))}
                       </tr>

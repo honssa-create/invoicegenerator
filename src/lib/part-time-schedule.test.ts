@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  defaultScheduleWindow,
+  defaultWindowBodyIndexes,
   filterScheduleRows,
+  isTodayScheduleRow,
   parseCsv,
   parseScheduleGrid,
   parseSheetsGridPayload,
@@ -149,5 +152,39 @@ describe('parseSheetsGridPayload', () => {
 describe('todayScheduleLabel', () => {
   it('formats the Hong Kong calendar day like the sheet', () => {
     expect(todayScheduleLabel({ date: '2026-12-24', hour: 12, minute: 0 })).toBe('12月24日');
+  });
+});
+
+describe('default schedule window', () => {
+  const today = { date: '2026-12-24', hour: 12, minute: 0 };
+  const rows = [
+    ['12月21日', '一'],
+    ['12月22日', '二'],
+    ['12月23日', '三'],
+    ['12月24日', '四'],
+    ['12月25日', '五'],
+    ['1月3日', '日'],
+    ['1月4日', '一'],
+    ['', '', 'footer note'],
+  ];
+
+  it('runs from 2 days before today through 10 days after today in Hong Kong', () => {
+    expect(defaultScheduleWindow(today)).toEqual({
+      start: '2026-12-22',
+      end: '2027-01-03',
+    });
+  });
+
+  it('keeps only window dates, including the New Year crossover', () => {
+    const kept = defaultWindowBodyIndexes(rows, today).map((index) => rows[index][0]);
+    expect(kept).toEqual(['12月22日', '12月23日', '12月24日', '12月25日', '1月3日']);
+    expect(kept).not.toContain('12月21日');
+    expect(kept).not.toContain('1月4日');
+  });
+
+  it('marks only the Hong Kong calendar day as today', () => {
+    expect(isTodayScheduleRow('12月24日', today)).toBe(true);
+    expect(isTodayScheduleRow('12月23日', today)).toBe(false);
+    expect(isTodayScheduleRow('12月25日', today)).toBe(false);
   });
 });

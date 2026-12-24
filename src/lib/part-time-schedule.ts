@@ -47,6 +47,9 @@ export interface ScheduleGrid {
 
 export const SCHEDULE_COLUMN_COUNT = 10;
 export const DEFAULT_SCHEDULE_COLUMN_WIDTHS = [100, 49, 411, 36, 448, 96, 120, 285, 145, 322];
+export const DEFAULT_WINDOW_DAYS_BEFORE = 2;
+export const DEFAULT_WINDOW_DAYS_AFTER = 10;
+export const ALL_DAYS_VALUE = '__all__';
 
 export interface HongKongClock {
   date: string;
@@ -320,6 +323,82 @@ export function todayScheduleLabel(today: HongKongClock = hongKongClock()): stri
   const month = Number(today.date.slice(5, 7));
   const day = Number(today.date.slice(8, 10));
   return `${month}月${day}日`;
+}
+
+export function scheduleLabelIsoDate(
+  label: string,
+  today: HongKongClock = hongKongClock(),
+): string | null {
+  const parsed = parseScheduleDateLabel(label);
+  if (!parsed) return null;
+  const year = inferScheduleYear(parsed.month, today);
+  return `${year}-${String(parsed.month).padStart(2, '0')}-${String(parsed.day).padStart(2, '0')}`;
+}
+
+/** Default view: Hong Kong today minus 2 days through today plus 10 days, inclusive. */
+export function defaultScheduleWindow(today: HongKongClock = hongKongClock()): {
+  start: string;
+  end: string;
+} {
+  return {
+    start: addCalendarDays(today.date, -DEFAULT_WINDOW_DAYS_BEFORE),
+    end: addCalendarDays(today.date, DEFAULT_WINDOW_DAYS_AFTER),
+  };
+}
+
+export function isDateLabelInDefaultWindow(
+  label: string,
+  today: HongKongClock = hongKongClock(),
+): boolean {
+  const iso = scheduleLabelIsoDate(label, today);
+  if (!iso) return false;
+  const window = defaultScheduleWindow(today);
+  return iso >= window.start && iso <= window.end;
+}
+
+export function isTodayScheduleRow(
+  label: string,
+  today: HongKongClock = hongKongClock(),
+): boolean {
+  const iso = scheduleLabelIsoDate(label, today);
+  return iso === today.date;
+}
+
+export function formatScheduleWindowLabel(isoDate: string): string {
+  const month = Number(isoDate.slice(5, 7));
+  const day = Number(isoDate.slice(8, 10));
+  return `${month}月${day}日`;
+}
+
+/**
+ * Body-row indexes for the default window. Includes undated note rows that sit
+ * between the first and last in-window date, and note rows immediately above
+ * the first in-window date.
+ */
+export function defaultWindowBodyIndexes(
+  rows: string[][],
+  today: HongKongClock = hongKongClock(),
+): number[] {
+  const inWindow = rows
+    .map((row, index) => ({ index, label: (row[0] || '').trim() }))
+    .filter((row) => isDateLabelInDefaultWindow(row.label, today));
+  if (inWindow.length === 0) return [];
+
+  const first = inWindow[0].index;
+  const last = inWindow[inWindow.length - 1].index;
+  let start = first;
+  for (let i = first - 1; i >= 0; i--) {
+    if (isScheduleDateLabel(rows[i][0] || '')) break;
+    start = i;
+  }
+
+  const indexes: number[] = [];
+  for (let i = start; i <= last; i++) {
+    const label = (rows[i][0] || '').trim();
+    if (isScheduleDateLabel(label) && !isDateLabelInDefaultWindow(label, today)) continue;
+    indexes.push(i);
+  }
+  return indexes;
 }
 
 export function rowMatchesQuery(row: string[], query: string): boolean {

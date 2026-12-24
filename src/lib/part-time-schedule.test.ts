@@ -4,10 +4,12 @@ import {
   defaultWindowBodyIndexes,
   filterScheduleRows,
   isTodayScheduleRow,
+  normalizeScheduleGrid,
   parseCsv,
   parseScheduleGrid,
   parseSheetsGridPayload,
   scheduleDateLabels,
+  scheduleGridsEqual,
   snapshotSlotAt,
   todayScheduleLabel,
   visibleColumnIndexes,
@@ -186,5 +188,64 @@ describe('default schedule window', () => {
     expect(isTodayScheduleRow('12月24日', today)).toBe(true);
     expect(isTodayScheduleRow('12月23日', today)).toBe(false);
     expect(isTodayScheduleRow('12月25日', today)).toBe(false);
+  });
+});
+
+describe('normalizeScheduleGrid', () => {
+  const uploaded = {
+    title: '👩🏻‍💻🎀 12月工作表',
+    headers: ['日期', '星期', 'AM', '', 'PM', '備註', '人手安排', '合共', '人手', 'Notes'],
+    rows: [
+      ['', '', 'CNY note'],
+      ['12月1日', '二', 'December work'],
+      ['12月24日', '四', 'Today work'],
+      ['1月5日', '二', 'January work'],
+    ],
+    sheet: {
+      columnWidths: [100, 49, 411, 36, 448, 96, 120, 285, 145, 322],
+      hiddenColumns: [5, 6],
+      hiddenRows: [false, false, false, false],
+      merges: [{ row: 0, col: 0, rowSpan: 1, colSpan: 8 }],
+      table: [
+        [{ text: '👩🏻‍💻🎀 12月工作表', bold: true }],
+        [{ text: '日期', bg: '#fff2cc', bold: true }],
+        [{ text: '12月1日' }],
+        [{ text: '12月24日' }],
+      ],
+    },
+  };
+
+  it('stores a ScheduleGrid copy as-is, including December dates and sheet layout', () => {
+    const grid = normalizeScheduleGrid(uploaded);
+    expect(grid?.title).toContain('12月工作表');
+    expect(scheduleDateLabels(grid!)).toEqual(['12月1日', '12月24日', '1月5日']);
+    expect(grid?.sheet?.columnWidths[2]).toBe(411);
+    expect(grid?.sheet?.merges[0]).toEqual({ row: 0, col: 0, rowSpan: 1, colSpan: 8 });
+    expect(grid?.sheet?.table[0][0].bold).toBe(true);
+  });
+
+  it('accepts a wrapped { grid } upload body', () => {
+    const grid = normalizeScheduleGrid({ grid: uploaded });
+    expect(grid?.rows[1][0]).toBe('12月1日');
+  });
+
+  it('treats identical copies as unchanged and notices a content edit', () => {
+    const first = normalizeScheduleGrid(uploaded)!;
+    const same = normalizeScheduleGrid({ ...uploaded, title: uploaded.title })!;
+    const changed = normalizeScheduleGrid({
+      ...uploaded,
+      rows: [...uploaded.rows, ['1月6日', '三', 'New day']],
+    })!;
+    expect(scheduleGridsEqual(first, same)).toBe(true);
+    expect(scheduleGridsEqual(first, changed)).toBe(false);
+  });
+
+  it('keeps December dates in the default Hong Kong window and reachable by jump', () => {
+    const grid = normalizeScheduleGrid(uploaded)!;
+    const today = { date: '2026-12-24', hour: 12, minute: 0 };
+    const windowLabels = defaultWindowBodyIndexes(grid.rows, today).map((index) => grid.rows[index][0]);
+    expect(windowLabels).toContain('12月24日');
+    expect(scheduleDateLabels(grid)).toContain('12月1日');
+    expect(filterScheduleRows(grid.rows, '', '12月1日').some((row) => row[0] === '12月1日')).toBe(true);
   });
 });

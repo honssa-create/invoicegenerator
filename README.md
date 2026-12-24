@@ -90,7 +90,7 @@ Open [http://localhost:3000](http://localhost:3000) in your browser.
 | `GOOGLE_SERVICE_ACCOUNT_EMAIL` / `GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY` | Alternate service-account credentials when JSON is not set | _(unset)_ |
 | `GOOGLE_SHEETS_API_KEY` | Optional Sheets API key; only works if the spreadsheet is public | _(unset)_ |
 
-Without Google credentials, an admin can still keep `/part-time-schedule` current by uploading a `ScheduleGrid` JSON copy to `POST /api/part-time-schedule` (or the upload control on that page). The upload control stays visible for admins even when the first load fails because there is no live Sheet and no saved copy yet. After a successful upload the page shows the latest saved copy. Non-admins do not see the upload control.
+Without Google credentials, an admin can still keep `/part-time-schedule` current by uploading a `ScheduleGrid` JSON copy to `POST /api/part-time-schedule` (or the upload control on that page). The upload control stays visible for admins even when the first load fails because there is no live Sheet and no saved copy yet. After a successful upload the page shows the latest saved copy. Non-admins do not see the upload control. The page keeps the default Hong Kong window (today − 2 days through today + 10 days), lets staff pick a start and end date from the sheet labels, hides columns listed in `sheet.hiddenColumns`, and has a Print button that prints the dates currently shown.
 
 One-time SQLite → Postgres import (devDependency `better-sqlite3` only):  
 `DATABASE_URL=… SQLITE_PATH=/path/to/invoices.db npm run db:migrate-sqlite`

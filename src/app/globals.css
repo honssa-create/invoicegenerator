@@ -154,6 +154,10 @@
   }
 }
 
+.part-time-schedule-print-range {
+  display: none;
+}
+
 @media print {
   .woo-ship-no-print,
   .woo-ship-admin-col {
@@ -175,6 +179,47 @@
   .woo-ship-table tr {
     break-inside: avoid;
     page-break-inside: avoid;
+  }
+
+  .part-time-schedule-no-print {
+    display: none !important;
+  }
+
+  .part-time-schedule-print-root {
+    page: part-time-schedule-landscape;
+  }
+
+  .part-time-schedule-table-wrap,
+  .part-time-schedule-table-scroll {
+    overflow: visible !important;
+    border: 0 !important;
+  }
+
+  .part-time-schedule-table {
+    width: 100% !important;
+  }
+
+  .part-time-schedule-table td,
+  .part-time-schedule-table th {
+    position: static !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .part-time-schedule-table tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .part-time-schedule-print-range {
+    display: block !important;
+  }
+}
+
+@media print {
+  @page part-time-schedule-landscape {
+    size: A4 landscape;
+    margin: 8mm;
   }
 }
 

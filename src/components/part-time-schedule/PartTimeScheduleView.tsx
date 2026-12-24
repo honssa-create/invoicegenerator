@@ -2,11 +2,12 @@
 
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { useAuth } from '@/components/AuthProvider';
-import { TITLE, bi } from '@/lib/ui-labels';
+import { BTN, TITLE, bi } from '@/lib/ui-labels';
 import {
   ALL_DAYS_VALUE,
   DEFAULT_SCHEDULE_COLUMN_WIDTHS,
   canShowScheduleUpload,
+  coveringMerge,
   defaultScheduleWindow,
   defaultWindowBodyIndexes,
   filterScheduleRows,
@@ -14,9 +15,13 @@ import {
   hongKongClock,
   isScheduleDateLabel,
   isTodayScheduleRow,
-  mergeAt,
+  rowMatchesQuery,
   scheduleDateLabels,
+  scheduleLabelRangeBodyIndexes,
+  scheduleLabelsToIsoRange,
   visibleColumnIndexes,
+  visibleMergeColSpan,
+  visibleMergeOriginCol,
   type ScheduleCell,
   type ScheduleGrid,
   type SnapshotSlot,
@@ -71,6 +76,8 @@ export default function PartTimeScheduleView() {
   const [error, setError] = useState('');
   const [query, setQuery] = useState('');
   const [dateLabel, setDateLabel] = useState('');
+  const [rangeStart, setRangeStart] = useState('');
+  const [rangeEnd, setRangeEnd] = useState('');
   const [snapshotDate, setSnapshotDate] = useState('');
   const [snapshotSlot, setSnapshotSlot] = useState<SnapshotSlot | ''>('');
   const [viewingSnapshot, setViewingSnapshot] = useState(false);
@@ -136,42 +143,39 @@ export default function PartTimeScheduleView() {
   const windowRange = defaultScheduleWindow(todayClock);
   const showingAllDays = dateLabel === ALL_DAYS_VALUE;
   const jumpingToDay = Boolean(dateLabel) && !showingAllDays;
+  const customRange = scheduleLabelsToIsoRange(rangeStart, rangeEnd, todayClock);
+  const usingCustomRange = Boolean(customRange) && !jumpingToDay && !showingAllDays;
   const filtering = Boolean(query.trim() || jumpingToDay || (!showingAllDays && !query.trim()));
+  const visibleBodyIndexes = useMemo(() => {
+    if (!grid) return [] as number[];
+    if (jumpingToDay) {
+      const kept = new Set(filterScheduleRows(grid.rows, query, dateLabel, columns));
+      return grid.rows.flatMap((row, index) => (kept.has(row) ? [index] : []));
+    }
+    if (showingAllDays) {
+      if (!query.trim()) return grid.rows.map((_, index) => index);
+      return grid.rows.flatMap((row, index) => (rowMatchesQuery(row, query, columns) ? [index] : []));
+    }
+    const indexes = usingCustomRange
+      ? scheduleLabelRangeBodyIndexes(grid.rows, rangeStart, rangeEnd, todayClock)
+      : query.trim()
+        ? grid.rows.flatMap((row, index) => (rowMatchesQuery(row, query, columns) ? [index] : []))
+        : defaultWindowBodyIndexes(grid.rows, todayClock);
+    if (!usingCustomRange || !query.trim()) return indexes;
+    return indexes.filter((index) => rowMatchesQuery(grid.rows[index], query, columns));
+  }, [grid, query, dateLabel, jumpingToDay, showingAllDays, usingCustomRange, rangeStart, rangeEnd, todayClock.date, columns]);
   const filteredRows = useMemo(() => {
     if (!grid) return [] as string[][];
-    if (query.trim() || jumpingToDay) return filterScheduleRows(grid.rows, query, jumpingToDay ? dateLabel : '');
-    if (showingAllDays) return grid.rows;
-    const indexes = new Set(defaultWindowBodyIndexes(grid.rows, todayClock));
-    return grid.rows.filter((_, index) => indexes.has(index));
-  }, [grid, query, dateLabel, jumpingToDay, showingAllDays, todayClock.date]);
-  const filteredBodyIndexes = useMemo(() => {
-    if (!grid) return [] as number[];
-    if (!query.trim() && !jumpingToDay && !showingAllDays) {
-      return defaultWindowBodyIndexes(grid.rows, todayClock);
-    }
-    const kept = query.trim() || jumpingToDay
-      ? filterScheduleRows(grid.rows, query, jumpingToDay ? dateLabel : '')
-      : grid.rows;
-    const indexes: number[] = [];
-    let searchFrom = 0;
-    for (const row of kept) {
-      const found = grid.rows.findIndex(
-        (candidate, index) => index >= searchFrom && candidate === row,
-      );
-      const fallback = grid.rows.findIndex(
-        (candidate, index) =>
-          index >= searchFrom &&
-          candidate.length === row.length &&
-          candidate.every((cell, col) => cell === row[col]),
-      );
-      const match = found >= 0 ? found : fallback;
-      if (match >= 0) {
-        indexes.push(match);
-        searchFrom = match + 1;
-      }
-    }
-    return indexes;
-  }, [grid, query, dateLabel, jumpingToDay, showingAllDays, todayClock.date]);
+    return visibleBodyIndexes.map((index) => grid.rows[index]);
+  }, [grid, visibleBodyIndexes]);
+  const filteredBodyIndexes = visibleBodyIndexes;
+  const shownRangeLabel = jumpingToDay
+    ? dateLabel
+    : showingAllDays
+      ? bi('All days', '全部日子')
+      : customRange
+        ? `${formatScheduleWindowLabel(customRange.start)}–${formatScheduleWindowLabel(customRange.end)}`
+        : `${formatScheduleWindowLabel(windowRange.start)}–${formatScheduleWindowLabel(windowRange.end)}`;
   const widths = grid?.sheet?.columnWidths?.length
     ? grid.sheet.columnWidths
     : DEFAULT_SCHEDULE_COLUMN_WIDTHS;
@@ -250,20 +254,32 @@ export default function PartTimeScheduleView() {
   const showUpload = canShowScheduleUpload({ role: user?.role, canUpload: canUpload || data?.canUpload });
 
   return (
-    <div>
+    <div className="part-time-schedule-print-root">
       <div className="page-header">
         <div>
           <h1 className="page-title">{TITLE.partTimeSchedule}</h1>
-          <p className="mt-1 text-sm text-gray-600">
+          <p className="part-time-schedule-no-print mt-1 text-sm text-gray-600">
             {bi(
               'Read-only copy of the stew schedule. Saved at 10:00 and 17:00 Hong Kong time.',
               '唯讀顯示燉製排程。每日香港時間 10:00 及 17:00 儲存副本。',
             )}
           </p>
+          <p className="part-time-schedule-print-range mt-1 text-sm text-gray-700">
+            {bi(`Shown dates: ${shownRangeLabel}`, `顯示日子：${shownRangeLabel}`)}
+          </p>
+        </div>
+        <div className="page-actions part-time-schedule-no-print">
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="btn border border-gray-300 bg-white text-gray-800 hover:border-gray-900"
+          >
+            {BTN.print}
+          </button>
         </div>
       </div>
 
-      <div className="mb-4 grid gap-3 rounded-xl border border-gray-200 bg-white p-4 shadow-sm lg:grid-cols-2">
+      <div className="part-time-schedule-no-print mb-4 grid gap-3 rounded-xl border border-gray-200 bg-white p-4 shadow-sm lg:grid-cols-2">
         <div className="flex flex-wrap items-end gap-2">
           <button
             type="button"
@@ -345,7 +361,11 @@ export default function PartTimeScheduleView() {
             <select
               className={`${fieldClass} min-w-[9rem]`}
               value={dateLabel}
-              onChange={(event) => setDateLabel(event.target.value)}
+              onChange={(event) => {
+                setDateLabel(event.target.value);
+                setRangeStart('');
+                setRangeEnd('');
+              }}
             >
               <option value="">
                 {bi('Default window', '預設範圍')}（{formatScheduleWindowLabel(windowRange.start)}–{formatScheduleWindowLabel(windowRange.end)}）
@@ -358,6 +378,54 @@ export default function PartTimeScheduleView() {
               ))}
             </select>
           </label>
+          <label className="text-sm text-gray-700">
+            <span className="mb-1 block">{bi('Start date', '開始日子')}</span>
+            <select
+              className={`${fieldClass} min-w-[9rem]`}
+              value={rangeStart}
+              onChange={(event) => {
+                setRangeStart(event.target.value);
+                setDateLabel('');
+              }}
+            >
+              <option value="">{bi('Default start', '預設開始')}</option>
+              {dateOptions.map((label) => (
+                <option key={`start-${label}`} value={label}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="text-sm text-gray-700">
+            <span className="mb-1 block">{bi('End date', '結束日子')}</span>
+            <select
+              className={`${fieldClass} min-w-[9rem]`}
+              value={rangeEnd}
+              onChange={(event) => {
+                setRangeEnd(event.target.value);
+                setDateLabel('');
+              }}
+            >
+              <option value="">{bi('Default end', '預設結束')}</option>
+              {dateOptions.map((label) => (
+                <option key={`end-${label}`} value={label}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+          {(rangeStart || rangeEnd) && (
+            <button
+              type="button"
+              className="btn border border-gray-300 bg-white text-gray-800 hover:bg-gray-50"
+              onClick={() => {
+                setRangeStart('');
+                setRangeEnd('');
+              }}
+            >
+              {bi('Default window', '預設範圍')}
+            </button>
+          )}
           <label className="min-w-[12rem] flex-1 text-sm text-gray-700">
             <span className="mb-1 block">{bi('Search', '搜尋')}</span>
             <input
@@ -378,15 +446,15 @@ export default function PartTimeScheduleView() {
         </div>
       </div>
 
-      <p className="mb-3 text-sm text-gray-600">
+      <p className="part-time-schedule-no-print mb-3 text-sm text-gray-600">
         {bi(
-          `Default view: ${formatScheduleWindowLabel(windowRange.start)} to ${formatScheduleWindowLabel(windowRange.end)} Hong Kong time. Today is highlighted. Use All days, Jump to day, Search, or a saved copy to open dates outside this window.`,
-          `預設顯示 ${formatScheduleWindowLabel(windowRange.start)} 至 ${formatScheduleWindowLabel(windowRange.end)}（香港時間）。當日已標示。可用全部日子、跳至日子、搜尋或已儲存副本查看範圍以外的日期。`,
+          `Default view: ${formatScheduleWindowLabel(windowRange.start)} to ${formatScheduleWindowLabel(windowRange.end)} Hong Kong time. Today is highlighted. Choose a start date and end date, or use All days, Jump to day, Search, or a saved copy to open dates outside this window.`,
+          `預設顯示 ${formatScheduleWindowLabel(windowRange.start)} 至 ${formatScheduleWindowLabel(windowRange.end)}（香港時間）。當日已標示。可自選開始日子及結束日子，或用全部日子、跳至日子、搜尋或已儲存副本查看範圍以外的日期。`,
         )}
       </p>
 
       {showUpload && (
-        <div className="mb-4 rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
+        <div className="part-time-schedule-no-print mb-4 rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
           <p className="mb-2 text-sm text-gray-700">
             {bi(
               'Admin upload: store a JSON copy of the sheet. A new file replaces the displayed copy only when the content changed. Older copies stay available.',
@@ -412,7 +480,7 @@ export default function PartTimeScheduleView() {
       )}
 
       {data?.source === 'snapshot' && (
-        <p className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+        <p className="part-time-schedule-no-print mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
           {viewingSnapshot || data.snapshot
             ? bi(
                 `Showing saved copy ${data.snapshot?.snapshotDate ?? ''} ${data.snapshot?.slot ?? ''} HKT.`,
@@ -425,15 +493,15 @@ export default function PartTimeScheduleView() {
         </p>
       )}
 
-      {loading && <p className="text-sm text-gray-500">{bi('Loading…', '載入中…')}</p>}
-      {error && <p className="mb-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">{error}</p>}
+      {loading && <p className="part-time-schedule-no-print text-sm text-gray-500">{bi('Loading…', '載入中…')}</p>}
+      {error && <p className="part-time-schedule-no-print mb-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">{error}</p>}
 
       {grid && !loading && (
-        <div className="overflow-hidden rounded-sm border border-[#c0c0c0] bg-white">
-          <div className="overflow-x-auto">
+        <div className="part-time-schedule-table-wrap overflow-hidden rounded-sm border border-[#c0c0c0] bg-white">
+          <div className="part-time-schedule-table-scroll overflow-x-auto">
             {sheetTable ? (
               <table
-                className="border-collapse"
+                className="part-time-schedule-table border-collapse"
                 style={{ fontFamily: SHEET_FONT, fontSize: 13, tableLayout: 'fixed' }}
               >
                 <tbody>
@@ -455,22 +523,18 @@ export default function PartTimeScheduleView() {
                     return (
                       <tr key={rowIndex}>
                         {columns.map((colIndex) => {
-                          if (rowIndex === 0 && colIndex > 0) return null;
-                          const covering = merges.find(
-                            (merge) =>
-                              rowIndex >= merge.row &&
-                              rowIndex < merge.row + merge.rowSpan &&
-                              colIndex >= merge.col &&
-                              colIndex < merge.col + merge.colSpan,
-                          );
-                          if (covering && mergeFits(covering) && !(covering.row === rowIndex && covering.col === colIndex)) {
+                          if (rowIndex === 0 && colIndex !== columns[0]) return null;
+                          const covering = coveringMerge(merges, rowIndex, colIndex);
+                          const coveringFits = Boolean(covering && mergeFits(covering));
+                          const originCol = coveringFits && covering ? visibleMergeOriginCol(covering, columns) : null;
+                          if (coveringFits && originCol != null && !(covering!.row === rowIndex && originCol === colIndex)) {
                             return null;
                           }
-                          const merge = mergeAt(merges, rowIndex, colIndex);
-                          const activeMerge = mergeFits(merge) ? merge : null;
+                          const activeMerge = coveringFits && covering && originCol === colIndex ? covering : null;
+                          const mergeColSpan = activeMerge ? visibleMergeColSpan(activeMerge, columns) : undefined;
                           const cell = row[colIndex];
                           const width = widths[colIndex] || 100;
-                          const titleCell = rowIndex === 0 && colIndex === 0;
+                          const titleCell = rowIndex === 0 && colIndex === columns[0];
                           const rowLabel = (row[0]?.text || '').trim();
                           const todayRow = isTodayScheduleRow(rowLabel, todayClock);
                           const dateCell = todayRow && colIndex === 0;
@@ -478,7 +542,7 @@ export default function PartTimeScheduleView() {
                             <td
                               key={colIndex}
                               rowSpan={activeMerge?.rowSpan}
-                              colSpan={titleCell ? columns.length : activeMerge?.colSpan}
+                              colSpan={titleCell ? columns.length : mergeColSpan}
                               data-today={todayRow ? 'true' : undefined}
                               style={{
                                 ...cellStyle(cell, width),
@@ -503,7 +567,7 @@ export default function PartTimeScheduleView() {
               </table>
             ) : (
               <table
-                className="border-collapse"
+                className="part-time-schedule-table border-collapse"
                 style={{ fontFamily: SHEET_FONT, fontSize: 13, tableLayout: 'fixed' }}
               >
                 <thead>
